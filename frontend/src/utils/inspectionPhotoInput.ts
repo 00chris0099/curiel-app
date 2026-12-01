@@ -13,7 +13,12 @@ async function imageType(file: File) {
     return null
 }
 
-async function convertToJpeg(file: File) {
+export function getPhotoRotation(width: number, height: number, quarterTurns: number) {
+    const turns = ((quarterTurns % 4) + 4) % 4
+    return { width: turns % 2 ? height : width, height: turns % 2 ? width : height, angle: turns * Math.PI / 2 }
+}
+
+async function convertToJpeg(file: File, quarterTurns: number) {
     let source: ImageBitmap | HTMLImageElement | undefined
     let url: string | undefined
     try {
@@ -29,13 +34,18 @@ async function convertToJpeg(file: File) {
         }
         const ratio = Math.min(1, 2400 / Math.max(source.width, source.height))
         const canvas = document.createElement('canvas')
-        canvas.width = Math.max(1, Math.round(source.width * ratio))
-        canvas.height = Math.max(1, Math.round(source.height * ratio))
+        const width = Math.max(1, Math.round(source.width * ratio))
+        const height = Math.max(1, Math.round(source.height * ratio))
+        const rotation = getPhotoRotation(width, height, quarterTurns)
+        canvas.width = rotation.width
+        canvas.height = rotation.height
         const context = canvas.getContext('2d')
         if (!context) throw new Error('No se pudo preparar la imagen')
         context.fillStyle = 'white'
         context.fillRect(0, 0, canvas.width, canvas.height)
-        context.drawImage(source, 0, 0, canvas.width, canvas.height)
+        context.translate(canvas.width / 2, canvas.height / 2)
+        context.rotate(rotation.angle)
+        context.drawImage(source, -width / 2, -height / 2, width, height)
         const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.88))
         if (!blob || blob.size > maxPhotoBytes) throw new Error('La imagen excede el tamaño permitido')
         return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg', lastModified: file.lastModified })
@@ -45,16 +55,18 @@ async function convertToJpeg(file: File) {
     }
 }
 
-export async function prepareInspectionPhoto(file: File): Promise<File> {
+export async function prepareInspectionPhoto(file: File, quarterTurns = 0): Promise<File> {
     const type = await imageType(file)
     if (!type) throw new PhotoInputError('La captura no está en un formato admitido. Usa JPG, PNG o WebP; puedes conservar el original.')
-    if (type === 'heif' || file.size > maxPhotoBytes) {
+    if (type === 'heif' || file.size > maxPhotoBytes || quarterTurns % 4 !== 0) {
         try {
-            return await convertToJpeg(file)
+            return await convertToJpeg(file, quarterTurns)
         } catch {
             throw new PhotoInputError(type === 'heif'
                 ? 'Este equipo no pudo convertir la foto HEIC/HEIF. Guarda el original y vuelve a adjuntarlo como JPG.'
-                : 'No se pudo reducir esta foto al límite de 10 MB. Guarda el original y adjunta una copia más pequeña.')
+                : quarterTurns % 4 !== 0
+                    ? 'No se pudo guardar el giro. Conserva el original o vuelve a la orientación inicial.'
+                    : 'No se pudo reducir esta foto al límite de 10 MB. Guarda el original y adjunta una copia más pequeña.')
         }
     }
     // A camera or file picker can omit the MIME or report a generic one.

@@ -2,7 +2,9 @@ const fs = require('fs');
 const path = require('path');
 
 const HTML_LAYOUT_ID = 'plantilla-informe-3x2';
-const DEPAINSPECT_LAYOUT_ID = 'plantilla-informe-3x2-depainspect-v1';
+const DEPAINSPECT_LAYOUT_V1 = 'plantilla-informe-3x2-depainspect-v1';
+const DEPAINSPECT_LAYOUT_ID = 'plantilla-informe-3x2-depainspect-v2';
+const isDepaInspectLayout = (layout) => [DEPAINSPECT_LAYOUT_V1, DEPAINSPECT_LAYOUT_ID].includes(layout);
 const DEPAINSPECT_NAME = 'DEPAINSPECT';
 const html = fs.readFileSync(path.join(__dirname, 'plantilla_informe.html'), 'utf8');
 const CONTACT = '983 893 067 · info@tudepacheck.com';
@@ -14,6 +16,8 @@ const SEVERITY = {
 const chunk = (items, size) => Array.from({ length: Math.ceil(items.length / size) },
     (_, index) => items.slice(index * size, (index + 1) * size));
 const severity = (value) => Object.hasOwn(SEVERITY, value) ? SEVERITY[value] : SEVERITY.informativa;
+const priority = { critica: 0, alta: 1, media: 2, leve: 3, informativa: 4 };
+const priorityLabel = (value, prioritize) => prioritize && value === 'critica' ? ['Crítica', 'grave'] : severity(value);
 const inline = (value) => String(value ?? '').replace(/\s+/gu, ' ').trim();
 
 // The 61 mm captions get a conservative text budget. The original follows on
@@ -125,40 +129,59 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
 
     const counts = { grave: 0, media: 0, baja: 0, info_: 0 };
     for (const section of sections) {
-        const { observations } = section;
+        const prioritize = report.layoutVersion === DEPAINSPECT_LAYOUT_ID;
+        const observations = prioritize
+            ? [...section.observations].sort((a, b) => (priority[a.severity] ?? 4) - (priority[b.severity] ?? 4))
+            : section.observations;
         const title = inline(section.title).length > 90 ? inline(section.title).slice(0, 87) + '…' : section.title;
         const main = section.mainPhoto || observations.flatMap(obs => obs.photos).find(item => item.isMain);
+        const mainObservation = prioritize && main ? observations.find(obs => obs.photos.some(item => item.id === main.id)) : null;
         const cards = [];
         const extra = [];
-        let number = 0;
+        let number = mainObservation ? 1 : 0;
+        let mainDescriptionContinued = false;
         if (main) {
-            const caption = galleryCaption(main.caption);
-            page('hero', title, `<h2>${e(title)}</h2><figure>${photo(main, 'Foto principal del área', 1200)}${note(caption.short)}</figure>`);
-            if (caption.continued) extra.push(`Foto principal: ${main.caption}`);
+            const detail = [...new Set([mainObservation?.title, mainObservation?.description, main.caption].filter(Boolean))].join(' · ');
+            const caption = galleryCaption(detail);
+            mainDescriptionContinued = caption.continued;
+            const label = mainObservation && priorityLabel(mainObservation.severity, prioritize);
+            const mainNote = label
+                ? `<figcaption class="image-note"><span class="bg ${label[1]}">${label[0]}</span> 1. ${e(caption.short)}</figcaption>`
+                : note(caption.short);
+            page('hero', title, `<h2>${e(title)}</h2><figure${prioritize ? ' class="principal-large"' : ''}>${photo(main, 'Foto principal del área', 1200)}${mainNote}</figure>`);
+            if (caption.continued) {
+                const overflow = mainObservation
+                    ? (![mainObservation.title, mainObservation.description].includes(main.caption) && main.caption)
+                    : detail;
+                if (overflow) extra.push(`Foto principal: ${overflow}`);
+            }
         }
         const appendCard = (item, label, n, caption) => {
             const short = galleryCaption(caption);
             cards.push({ item, label, number: n, text: short.short });
             if (short.continued) extra.push(`${n}. ${caption}`);
         };
-        for (const item of section.areaPhotos) {
-            appendCard(item, SEVERITY.informativa, ++number, item.caption || 'Nota obligatoria pendiente');
-        }
+        const addAreaPhotos = () => section.areaPhotos.forEach(item =>
+            appendCard(item, SEVERITY.informativa, ++number, item.caption
+                || (prioritize ? 'Evidencia del ambiente.' : 'Nota obligatoria pendiente')));
+        if (!prioritize) addAreaPhotos();
         for (const obs of observations) {
-            const n = ++number;
-            const label = severity(obs.severity);
+            const n = obs === mainObservation ? 1 : ++number;
+            const label = priorityLabel(obs.severity, prioritize);
             counts[label[1]]++;
             const metric = obs.metricValue != null ? formatMetric(obs.metricValue, obs.metricUnit ? ' ' + obs.metricUnit : '') : '';
             const detail = [obs.title, obs.description, metric && `Métrica: ${metric}`,
                 obs.recommendation && `Recomendación: ${obs.recommendation}`, obs.title && obs.type && `Tipo: ${obs.type}`].filter(Boolean).join(' · ');
             const photos = obs.photos.filter(item => item.id !== main?.id);
-            if (!photos.length) {
+            if ((obs === mainObservation && (mainDescriptionContinued || metric || obs.recommendation))
+                || (!photos.length && obs !== mainObservation)) {
                 extra.push(`${n}. ${label[0]} · ${detail}${obs.photos.length ? ' (ver foto principal del ambiente).' : ' · Sin evidencia fotográfica.'}`);
             }
             photos.forEach((item, index) => appendCard(item, label, n, index
                 ? item.caption || 'Evidencia adicional del hallazgo.'
                 : [detail, item.caption].filter(Boolean).join(' · ')));
         }
+        if (prioritize) addAreaPhotos();
         for (const batch of chunk(cards, 6)) {
             page('gallery', title, `<div class="grid">${batch.map(({ item, label, number, text }) => `
                 <figure class="ob">
@@ -200,4 +223,4 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
     return html.replace(/@@(TITLE|IMAGE_ORIGINS|PAGES|BRAND_STYLE|BRAND_ATTRIBUTE)@@/g, (_, key) => tokens[key]);
 }
 
-module.exports = { buildAttachedInspectionHtml, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_NAME };
+module.exports = { buildAttachedInspectionHtml, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V1, isDepaInspectLayout, DEPAINSPECT_NAME };

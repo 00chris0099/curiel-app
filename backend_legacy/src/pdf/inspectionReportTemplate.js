@@ -2,7 +2,7 @@ const path = require('path');
 const fs = require('fs');
 const config = require('../config');
 const {
-    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_NAME, buildAttachedInspectionHtml,
+    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_NAME, isDepaInspectLayout, buildAttachedInspectionHtml,
 } = require('./inspectionReportTemplateHtml');
 const { CORPORATE_LAYOUT_ID, buildCorporateInspectionReportHtml } = require('./historical/inspectionReportLayoutA4');
 
@@ -176,7 +176,7 @@ const buildReportModel = ({ inspection, metadata, areas, observations, photos, s
         .filter(Boolean);
     manualRecs.forEach((item) => allRecommendations.push(item));
 
-    const isDepaInspect = layoutVersion === DEPAINSPECT_LAYOUT_ID;
+    const isDepaInspect = isDepaInspectLayout(layoutVersion);
     return {
         buildingPhoto, planPhoto, sections, totalArea, inspectorName, inspectorRole, capValue,
         district, province, address, buildingName, apartmentNumber, serviceType, complianceText,
@@ -532,5 +532,5 @@ const buildLegacyInspectionReportHtml = (reportData, model, image, preview) => {
 
 module.exports = {
     buildInspectionReportHtml, buildReportModel, usesLegacyLayout, usesCorporateArchive,
-    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, escapeHtml, formatDate, formatDateTime, formatMetric
+    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, isDepaInspectLayout, escapeHtml, formatDate, formatDateTime, formatMetric
 };

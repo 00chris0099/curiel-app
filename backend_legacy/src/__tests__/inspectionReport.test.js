@@ -8,7 +8,7 @@ const reportFileCache = require('../services/reportFileCache');
 const config = require('../config');
 const { buildInspectionReportHtml, buildReportModel } = require('../pdf/inspectionReportTemplate');
 const { CORPORATE_LAYOUT_ID } = require('../pdf/historical/inspectionReportLayoutA4');
-const { HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID } = require('../pdf/inspectionReportTemplateHtml');
+const { HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V1 } = require('../pdf/inspectionReportTemplateHtml');
 const { loadReportMedia, previewImageUrl } = require('../pdf/reportMedia');
 const { buildInspectionReportDocx } = require('../pdf/inspectionReportDocx');
 const { sampleReport } = require('./fixtures/inspectionReport');
@@ -254,6 +254,36 @@ test('usa seis fotos por hoja, conserva el texto largo y promueve la foto princi
     expect(html).toContain('FINAL DEL HALLAZGO');
     expect(parts[0]).not.toContain('FINAL DEL HALLAZGO');
     expect(html).not.toContain('<script');
+});
+
+test('DEPAINSPECT v2 pone primero los hallazgos prioritarios y conserva la principal con su descripción', async () => {
+    const report = await sampleReport(6);
+    const severities = ['leve', 'alta', 'media', 'critica', 'leve', 'media'];
+    const titles = ['BAJA UNO', 'GRAVE PRINCIPAL', 'MEDIA UNO', 'CRITICA UNO', 'BAJA DOS', 'MEDIA DOS'];
+    report.observations.forEach((obs, index) => {
+        obs.title = titles[index];
+        obs.severity = severities[index];
+        obs.description = index === 1 ? 'Descripción principal del hallazgo.' : '';
+        obs.recommendation = '';
+    });
+    const evidence = report.photos[4].url;
+    report.photos = [...report.photos.slice(0, 2), report.photos[3], ...report.observations.map((obs, index) => ({
+        id: 'prioridad-' + index, observationId: obs.id, url: evidence, isMain: index === 1,
+    }))];
+    report.photos[2].caption = 'INFORMATIVA GENERAL';
+    const gallery = html => html.split('<section').find(part => part.includes('class="page gallery"'));
+    const hero = html => html.split('<section').find(part => part.includes('class="page hero"'));
+    const current = buildInspectionReportHtml({ ...report, layoutVersion: DEPAINSPECT_LAYOUT_ID }, { preview: true });
+    const previous = buildInspectionReportHtml({ ...report, layoutVersion: DEPAINSPECT_LAYOUT_V1 }, { preview: true, archived: true });
+    const cards = gallery(current);
+    expect(cards.match(/class="ob"/g)).toHaveLength(6);
+    expect(hero(current)).toContain('GRAVE PRINCIPAL · Descripción principal del hallazgo.');
+    expect(hero(current)).toContain('class="bg grave">Grave');
+    expect(cards).not.toContain('GRAVE PRINCIPAL');
+    const ordered = ['CRITICA UNO', 'MEDIA UNO', 'MEDIA DOS', 'BAJA UNO', 'BAJA DOS', 'INFORMATIVA GENERAL'];
+    expect(ordered.every((item, index) => cards.includes(item) && (!index || cards.indexOf(ordered[index - 1]) < cards.indexOf(item)))).toBe(true);
+    expect(gallery(previous).indexOf('INFORMATIVA GENERAL')).toBeLessThan(gallery(previous).indexOf('CRITICA UNO'));
+    expect(previous).toContain('aria-label="DEPAINSPECT"');
 });
 
 test('la vista previa sigue disponible aunque un origen de imagen no sea válido', async () => {

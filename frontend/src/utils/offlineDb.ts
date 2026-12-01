@@ -464,7 +464,7 @@ export async function getUnsubmittedFieldDrafts(accountId: string, inspectionId:
     if (field === 'observation' && (draft.targetId || draft.values?.title?.trim() || draft.values?.description?.trim()
       || draft.values?.recommendation?.trim() || draft.values?.metricValue?.trim())) labels.add('observaciones')
     if (field === 'area-capture' && (draft.file || draft.description?.trim())) labels.add('fotos pendientes de adjuntar')
-    if (field.startsWith('caption-') && draft.file) labels.add('fotos pendientes de adjuntar')
+    if ((field === 'photo-caption' || field.startsWith('caption-')) && draft.file) labels.add('fotos pendientes de adjuntar')
     if ((field === 'photo-caption' || field.startsWith('caption-')) && draft.caption?.trim()) labels.add('notas de fotos')
   }
   return [...labels]

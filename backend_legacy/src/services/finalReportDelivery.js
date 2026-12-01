@@ -133,8 +133,8 @@ async function processFinalReports(now = new Date()) {
                 const link = makeLink(row, expires);
                 const active = await reports.updateMany({ where: claimed, data: { linkExpires: expires } });
                 if (!active.count) continue;
-                const { DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_NAME } = require('../pdf/inspectionReportTemplateHtml');
-                const brand = row.snapshot?.layoutVersion === DEPAINSPECT_LAYOUT_ID ? DEPAINSPECT_NAME : 'CURIEL';
+                const { isDepaInspectLayout, DEPAINSPECT_NAME } = require('../pdf/inspectionReportTemplateHtml');
+                const brand = isDepaInspectLayout(row.snapshot?.layoutVersion) ? DEPAINSPECT_NAME : 'CURIEL';
                 const result = await emailService.sendEmail({
                     to: row.deliveryTo, subject: `Tu informe de inspección ${brand}`,
                     text: 'Tu informe de inspección está listo. Descárgalo con este enlace privado (vence en 48 horas y no debes compartirlo):\n\n' + link,

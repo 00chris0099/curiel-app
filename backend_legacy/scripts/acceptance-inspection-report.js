@@ -219,11 +219,14 @@ async function run() {
         });
         await addPhoto('edificio', '#3c626b');
         await addPhoto('plano', '#c8af84');
-        await addPhoto('area', '#9992a3', { areaId, isMain: true });
+        await addPhoto('area', '#9992a3', { areaId, caption: 'Vista general informativa.' });
         for (let index = 1; index <= 6; index++) {
+            const severities = ['leve', 'alta', 'media', 'critica', 'leve', 'media'];
             const observation = await request(app).post(visit + '/execution/observations').set('Authorization', inspector.auth)
-                .send({ areaId, title: `Hallazgo ficticio ${index}`, description: 'Verificar el acabado.', type: 'acabados', severity: 'leve' }).expect(201);
-            await addPhoto('observacion', '#2233' + String(20 + index), { areaId, observationId: observation.body.data.observation.id });
+                .send({ areaId, title: `Hallazgo ficticio ${index}`, description: 'Verificar el acabado.', type: 'acabados', severity: severities[index - 1] }).expect(201);
+            await addPhoto('observacion', '#2233' + String(20 + index), {
+                areaId, observationId: observation.body.data.observation.id, isMain: index === 2,
+            });
         }
         await request(app).post(visit + '/execution/complete').set('Authorization', inspector.auth)
             .send({ completionId: randomUUID(), generalConclusion: 'Conclusión de aceptación.' }).expect(200);
@@ -231,6 +234,14 @@ async function run() {
         const version = preview.headers['x-report-version'];
         assert.match(version, /^[a-f0-9]{64}$/);
         assert.equal((preview.text.match(/class="ob"/g) || []).length, 6);
+        const pages = preview.text.split('<section');
+        const hero = pages.find(section => section.includes('class="page hero"'));
+        const gallery = pages.find(section => section.includes('class="page gallery"'));
+        assert(hero?.includes('Hallazgo ficticio 2 · Verificar el acabado.') && hero.includes('class="bg grave">Grave'));
+        assert(gallery && !gallery.includes('Hallazgo ficticio 2'));
+        const order = [4, 3, 6, 1, 5].map(index => gallery.indexOf(`Hallazgo ficticio ${index}`));
+        order.push(gallery.indexOf('Vista general informativa.'));
+        assert(order.every((position, index) => position >= 0 && (!index || position > order[index - 1])));
         assert(preview.text.includes('data-report-brand="depainspect"'));
         assert(preview.text.includes('aria-label="DEPAINSPECT"'));
         assert(!preview.text.includes('info@tudepacheck.com'));

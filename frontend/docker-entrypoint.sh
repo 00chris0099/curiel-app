@@ -2,7 +2,7 @@
 set -eu
 
 api_url=${VITE_API_URL:-http://localhost:4000/api/v1}
-if ! printf '%s\n' "$api_url" | grep -Eq '^(https://[A-Za-z0-9.-]+|http://(localhost|127\.0\.0\.1))(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?; then
+if ! printf '%s\n' "$api_url" | grep -Eq '^(https://[A-Za-z0-9.-]+|http://(localhost|127\.0\.0\.1))(:[0-9]{1,5})?(/[A-Za-z0-9._/-]*)?$'; then
     echo 'Configura VITE_API_URL con una URL HTTPS válida (HTTP solo para localhost).' >&2
     exit 1
 fi

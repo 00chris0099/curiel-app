@@ -41,6 +41,12 @@ import { canManageExecutionContent } from '../utils/inspectionPermissions';
 
 const areaStatusOptions: ExecutionAreaStatus[] = ['pendiente', 'en_revision', 'observado', 'aprobado'];
 const observationSeverityOptions: ObservationSeverity[] = ['leve', 'media', 'alta', 'critica'];
+const observationPriority: Record<ObservationSeverity, { label: string; hint: string; dot: string }> = {
+    leve: { label: 'Baja', hint: 'Normal', dot: 'bg-emerald-500' },
+    media: { label: 'Media', hint: 'Prioritaria', dot: 'bg-amber-500' },
+    alta: { label: 'Grave', hint: 'Urgente', dot: 'bg-rose-500' },
+    critica: { label: 'Crítica', hint: 'Inmediata', dot: 'bg-red-800' },
+};
 const areaPhotoTypeOptions: ExecutionPhotoType[] = ['area', 'observacion'];
 
 type ObservationFormState = {
@@ -69,6 +75,9 @@ type PhotoFormState = {
     type: ExecutionPhotoType;
     caption: string;
     observationId: string;
+    file?: File | null;
+    isMain?: boolean;
+    quarterTurns?: number;
 };
 
 const emptyAreaPhotoForm: PhotoFormState = {
@@ -126,6 +135,17 @@ export const InspectionAreaDetail = () => {
     const [localWriteError, setLocalWriteError] = useState<string | null>(null);
     const areaGalleryInputRef = useRef<HTMLInputElement>(null);
     const areaCameraInputRef = useRef<HTMLInputElement>(null);
+    const draftPhotoPreview = useRef<HTMLImageElement>(null);
+    const savingPhoto = useRef(false);
+    const [isSavingPhoto, setIsSavingPhoto] = useState(false);
+    const pendingPhoto = areaPhotoForm.file;
+    useEffect(() => {
+        const preview = draftPhotoPreview.current;
+        if (!preview || !pendingPhoto) return;
+        const url = URL.createObjectURL(pendingPhoto);
+        preview.src = url;
+        return () => URL.revokeObjectURL(url);
+    }, [pendingPhoto, isLoading]);
 
     const {
         effectiveOnline: isOnline,
@@ -270,6 +290,15 @@ export const InspectionAreaDetail = () => {
         void photoDraft.setValue(previous => patch(previous ?? emptyAreaPhotoForm));
     };
 
+    const prepareObservationPhoto = (observationId: string) => {
+        if (savingPhoto.current) return;
+        if ((areaPhotoForm.file || areaPhotoForm.caption.trim()) && areaPhotoForm.observationId !== observationId) {
+            toast.error('Ya tienes una nota de foto sin guardar. Guarda esa foto antes de vincular otra.');
+            return;
+        }
+        setAreaPhotoForm(form => ({ ...form, type: 'observacion', observationId }));
+    };
+
     const handleObservationSubmit = async (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
         const draft = observationDraft.value;
@@ -369,18 +398,43 @@ export const InspectionAreaDetail = () => {
         const file = event.target.files?.[0];
         event.target.value = '';
         if (!file || !id || !areaId || !canEditExecutionContent) return;
-        const localMetadata = photoDraft.value;
+        setAreaPhotoForm(form => ({ ...form, file, quarterTurns: 0 }));
+    };
+
+    const handleSaveAreaPhoto = async () => {
+        const draft = photoDraft.value;
+        if (!id || !areaId || !draft?.file || !canEditExecutionContent || savingPhoto.current) return;
+        if (draft.type === 'observacion' && !draft.observationId) {
+            toast.error('Elige el hallazgo para conservar la prioridad de la foto.');
+            return;
+        }
+        savingPhoto.current = true;
+        setIsSavingPhoto(true);
         const context = {
-            type: areaPhotoForm.type, areaId: resolvedAreaId || areaId,
-            observationId: areaPhotoForm.type === 'observacion' ? areaPhotoForm.observationId : undefined,
+            type: draft.type, areaId: resolvedAreaId || areaId,
+            observationId: draft.type === 'observacion' ? draft.observationId : undefined,
+            caption: draft.caption.trim() || undefined, isMain: draft.isMain || undefined,
         };
-        void saveFieldCapture(accountId, id, file, { ...context, caption: areaPhotoForm.caption || undefined }, () => {
-            if (!activeLoad.current?.signal.aborted && localMetadata) void photoDraft.clearIfCurrent(localMetadata);
-            toast.success('Foto guardada en este teléfono.');
-        });
+        try {
+            if (!await photoDraft.flush()) {
+                toast.error('No se pudo guardar el borrador. Reintenta o descarga el original.');
+                return;
+            }
+            await saveFieldCapture(accountId, id, draft.file, context, () => {
+                if (!activeLoad.current?.signal.aborted) void photoDraft.clearIfCurrent(draft);
+                toast.success('Foto guardada en este teléfono.');
+            }, draft.quarterTurns);
+        } finally {
+            savingPhoto.current = false;
+            setIsSavingPhoto(false);
+        }
     };
 
     const handleBack = async () => {
+        if (savingPhoto.current) {
+            toast.error('Espera a que termine de guardarse la foto.');
+            return;
+        }
         const [areaSaved, observationSaved, photoSaved] = await Promise.all([
             areaDraft.flush(), observationDraft.flush(), photoDraft.flush(),
         ]);
@@ -600,18 +654,25 @@ export const InspectionAreaDetail = () => {
                                     required
                                 />
                             </div>
-                            <div>
-                                <label className="block text-sm font-medium mb-2">Severidad</label>
-                                <select
-                                    value={observationForm.severity}
-                                    onChange={(e) => setObservationForm(prev => ({ ...prev, severity: e.target.value as ObservationSeverity }))}
-                                    className="input"
-                                >
-                                    {observationSeverityOptions.map(opt => (
-                                        <option key={opt} value={opt}>{opt}</option>
-                                    ))}
-                                </select>
-                            </div>
+                            <fieldset className="min-w-0 md:col-span-2">
+                                <legend className="mb-2 text-sm font-medium">Prioridad en el informe</legend>
+                                <div className="grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
+                                    {observationSeverityOptions.map(value => {
+                                        const { label, hint, dot } = observationPriority[value];
+                                        return (
+                                            <label key={value} className="block cursor-pointer">
+                                                <input className="peer sr-only" type="radio" name="observation-priority"
+                                                    value={value} checked={observationForm.severity === value}
+                                                    onChange={() => setObservationForm(prev => ({ ...prev, severity: value }))} />
+                                                <span className="flex min-h-12 items-start gap-2 rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm peer-checked:border-primary-600 peer-checked:bg-blue-50 peer-focus-visible:ring-2 peer-focus-visible:ring-primary-600 dark:border-gray-700 dark:bg-gray-900 dark:peer-checked:bg-gray-800">
+                                                    <span aria-hidden="true" className={`mt-1.5 size-2 shrink-0 rounded-full ${dot}`} />
+                                                    <span><strong className="block leading-tight">{label}</strong><span className="block text-xs leading-tight text-gray-500 dark:text-gray-400">{hint}</span></span>
+                                                </span>
+                                            </label>
+                                        );
+                                    })}
+                                </div>
+                            </fieldset>
                             <div className="md:col-span-2">
                                 <label className="block text-sm font-medium mb-2">Descripción</label>
                     <AutoResizeTextarea
@@ -639,7 +700,7 @@ export const InspectionAreaDetail = () => {
                 )}
 
                 <div className="space-y-3">
-                    {areaObservations.map((obs: any) => (
+                    {areaObservations.map((obs) => (
                         <div key={obs.id} className="p-3 border border-gray-200 dark:border-gray-700 rounded-lg">
                             <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                                 <div>
@@ -647,7 +708,7 @@ export const InspectionAreaDetail = () => {
                                     <p className="text-sm text-gray-600 dark:text-gray-400">{obs.description}</p>
                                     <p className="mt-1 inline-flex items-center gap-2 text-xs text-gray-500">
                                         <CustomIcon name={observationSeverityIconMap[obs.severity] ?? 'warning'} size="xs" tone="mist" />
-                                        {obs.severity} · {obs.type}
+                                        {observationPriority[obs.severity]?.label ?? obs.severity} · {obs.type}
                                     </p>
                                 </div>
                                 {canEditExecutionContent && (
@@ -658,6 +719,11 @@ export const InspectionAreaDetail = () => {
                                         >
                                             <span className="inline-flex items-center gap-2"><CustomIcon name="pencil" size="xs" tone="mist" />Editar</span>
                                         </button>
+                                        <a href="#fotos-del-area"
+                                            onClick={() => prepareObservationPhoto(obs.id)}
+                                            className="inline-flex items-center gap-1 text-sm text-primary-600 hover:text-primary-700">
+                                            <CustomIcon name="camera" size="xs" tone="mist" /> Agregar evidencia
+                                        </a>
                                         <button
                                             onClick={() => handleDeleteObservation(obs.id)}
                                             className="text-red-600 hover:text-red-700"
@@ -676,9 +742,38 @@ export const InspectionAreaDetail = () => {
             </div>
 
             {/* Photos */}
-            <div className="card">
+            <div id="fotos-del-area" className="card scroll-mt-24">
                 <h2 className="text-lg font-semibold mb-4">Fotos del área</h2>
-                <div className="mb-6 space-y-4">
+                <p className="mb-4 text-sm text-gray-500 dark:text-gray-400">
+                    Marca una foto como principal para darle una página propia. Vincula las fotos de hallazgos a su observación para incluir su prioridad y descripción en el PDF.
+                </p>
+                <fieldset disabled={isSavingPhoto} className="mb-6 min-w-0 space-y-4">
+                    {pendingPhoto && (
+                        <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-gray-700 dark:bg-gray-900">
+                            <div className="grid aspect-[4/3] max-h-72 place-items-center overflow-hidden bg-slate-900">
+                                <img ref={draftPhotoPreview} alt="Vista previa de la evidencia"
+                                    className={`max-h-full max-w-full object-contain ${(areaPhotoForm.quarterTurns ?? 0) % 2 ? 'scale-75' : ''}`}
+                                    style={{ transform: `rotate(${(areaPhotoForm.quarterTurns ?? 0) * 90}deg)` }} />
+                            </div>
+                            {canEditExecutionContent && (
+                                <div className="flex flex-wrap gap-2 p-3">
+                                    <button type="button" className="btn btn-secondary min-h-11"
+                                        onClick={() => setAreaPhotoForm(form => ({ ...form, quarterTurns: ((form.quarterTurns ?? 0) + 1) % 4 }))}>
+                                        Girar 90°
+                                    </button>
+                                    <button type="button" className={`btn min-h-11 ${areaPhotoForm.isMain ? 'btn-primary' : 'btn-secondary'}`}
+                                        aria-pressed={Boolean(areaPhotoForm.isMain)}
+                                        onClick={() => setAreaPhotoForm(form => ({ ...form, isMain: !form.isMain }))}>
+                                        {areaPhotoForm.isMain ? '★ Foto principal' : '☆ Principal'}
+                                    </button>
+                                    <button type="button" className="btn btn-secondary min-h-11"
+                                        onClick={() => setAreaPhotoForm(form => ({ ...form, file: null, isMain: false, quarterTurns: 0 }))}>
+                                        Quitar del borrador
+                                    </button>
+                                </div>
+                            )}
+                        </div>
+                    )}
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                         <div>
                             <label className="block text-sm font-medium mb-2">Tipo de foto</label>
@@ -688,7 +783,7 @@ export const InspectionAreaDetail = () => {
                                 className="input"
                             >
                                 {areaPhotoTypeOptions.map(opt => (
-                                    <option key={opt} value={opt}>{opt}</option>
+                                    <option key={opt} value={opt}>{opt === 'area' ? 'Informativa del área' : 'Evidencia de un hallazgo'}</option>
                                 ))}
                             </select>
                         </div>
@@ -710,7 +805,9 @@ export const InspectionAreaDetail = () => {
                             <select className="input mt-1" value={areaPhotoForm.observationId}
                                 onChange={(event) => setAreaPhotoForm((form) => ({ ...form, observationId: event.target.value }))}>
                                 <option value="">Selecciona una observación</option>
-                                {areaObservations.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}
+                                {areaObservations.map((item) => <option key={item.id} value={item.id}>
+                                    {observationPriority[item.severity]?.label ?? item.severity} · {item.title}
+                                </option>)}
                             </select>
                         </label>
                     )}
@@ -743,7 +840,7 @@ export const InspectionAreaDetail = () => {
                                     className="btn btn-secondary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                                 >
                                     <CustomIcon name="image" size="xs" tone="mist" />
-                                    Subir foto
+                                    Galería
                                 </button>
                                 <button
                                     type="button"
@@ -752,21 +849,28 @@ export const InspectionAreaDetail = () => {
                                     className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                                 >
                                     <CustomIcon name="camera" size="xs" tone="white" />
-                                    Tomar foto
+                                    Cámara
                                 </button>
                             </div>
                         </div>
                     )}
-                </div>
+                    {pendingPhoto && canEditExecutionContent && (
+                        <button type="button" className="btn btn-primary min-h-11 w-full" onClick={() => void handleSaveAreaPhoto()}>
+                            {isSavingPhoto ? 'Guardando foto…' : 'Guardar foto'}
+                        </button>
+                    )}
+                </fieldset>
 
                 <div className="grid grid-cols-1 gap-3 min-[420px]:grid-cols-2 md:grid-cols-3">
-                    {areaPhotos.map((photo) => (
-                        <div key={photo.id} className="relative group">
+                    {areaPhotos.map((photo) => {
+                        const observation = areaObservations.find(item => item.id === photo.observationId);
+                        return (
+                        <div key={photo.id} className="relative">
                             <img
                                 src={photoSource(photo)}
                                 alt={photoSource(photo) ? photo.caption || 'Foto' : 'Foto pendiente de descargar para consultar sin señal'}
                                 loading="lazy"
-                                className="h-36 w-full rounded-lg object-cover sm:h-32"
+                                className="aspect-[4/3] w-full rounded-lg object-cover min-[420px]:h-36"
                             />
                             {photo.isMain && (
                                 <span className="absolute left-1.5 top-1.5 z-10 rounded-full bg-amber-400 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-950 shadow">
@@ -779,18 +883,19 @@ export const InspectionAreaDetail = () => {
                                         <button
                                             type="button"
                                             onClick={() => handleSetMainPhoto(photo.id, true)}
-                                            className="flex h-6 w-6 items-center justify-center rounded-full bg-amber-400/90 text-white opacity-0 group-hover:opacity-100 shadow-md transition-opacity"
+                                            className="flex min-h-11 items-center justify-center gap-1 rounded-full bg-white px-2 text-[11px] font-semibold text-amber-900 shadow focus-visible:ring-2 focus-visible:ring-amber-500"
                                             title="Marcar como foto principal"
                                         >
                                             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                                 <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
                                             </svg>
+                                            Principal
                                         </button>
                                     )}
                                     <button
                                         type="button"
                                         onClick={() => handleDeletePhoto(photo.id)}
-                                        className="flex h-6 w-6 items-center justify-center rounded-full bg-red-500/90 text-white opacity-0 group-hover:opacity-100 shadow-md transition-opacity"
+                                        className="flex size-11 items-center justify-center rounded-full bg-red-600 text-white shadow focus-visible:ring-2 focus-visible:ring-red-400"
                                         title="Eliminar foto"
                                     >
                                         <CustomIcon name="trash" size="xs" tone="white" />
@@ -800,11 +905,18 @@ export const InspectionAreaDetail = () => {
                             {photo.caption && (
                                 <p className="text-xs mt-1 text-gray-600 dark:text-gray-400">{photo.caption}</p>
                             )}
+                            {observation && (
+                                <p className="mt-1 text-xs text-gray-600 dark:text-gray-400">
+                                    <strong>{observationPriority[observation.severity]?.label ?? observation.severity}</strong>
+                                    {' · '}{observation.description || observation.title}
+                                </p>
+                            )}
                             {photo.id.startsWith('local-') && (
                                 <p className="mt-1 text-xs text-amber-700 dark:text-amber-300">Guardada en este equipo · pendiente de sincronizar</p>
                             )}
                         </div>
-                    ))}
+                        );
+                    })}
                 </div>
             </div>
 

@@ -4,7 +4,7 @@ const config = require('../config');
 const logger = require('../utils/logger');
 const { prisma } = require('../lib/databases');
 const { AppError } = require('../middlewares/errorHandler');
-const { buildInspectionReportHtml, buildReportModel, usesLegacyLayout, usesCorporateArchive, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, escapeHtml } = require('../pdf/inspectionReportTemplate');
+const { buildInspectionReportHtml, buildReportModel, usesLegacyLayout, usesCorporateArchive, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, isDepaInspectLayout, escapeHtml } = require('../pdf/inspectionReportTemplate');
 const { corporatePrintOptions } = require('../pdf/historical/inspectionReportLayoutA4');
 const { loadReportMedia } = require('../pdf/reportMedia');
 const adminSignatureService = require('./adminSignatureService');
@@ -219,7 +219,7 @@ class InspectionReportService {
             const filename = this._buildFileName(report.inspection, format);
             const cached = await this.findExport(snapshot, format);
             if (cached) return cached;
-            if (archived && [HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID].includes(report.layoutVersion)) {
+            if (archived && (report.layoutVersion === HTML_LAYOUT_ID || isDepaInspectLayout(report.layoutVersion))) {
                 const finalFile = await reportFileCache.archiveFromCache(report.inspection.id, version, format);
                 if (finalFile) return { filename, path: finalFile };
             }

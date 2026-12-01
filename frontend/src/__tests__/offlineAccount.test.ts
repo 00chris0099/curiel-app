@@ -93,6 +93,19 @@ it('no permite encolar el cierre con una observación que todavía está en borr
         .resolves.toHaveProperty('entityType', 'completion')
 })
 
+it('protege una foto de ambiente sin nota, aunque ya esté marcada como principal', async () => {
+    const account = 'before-photo-completion'
+    const file = new Blob(['imagen de prueba'], { type: 'image/jpeg' })
+    const photo = { type: 'area', caption: '', observationId: '', file, isMain: true, quarterTurns: 1 }
+    await saveFieldDraft(account, 'visit', 'kitchen', 'photo-caption', photo)
+    const restored = await getFieldDraft<typeof photo>(account, 'visit', 'kitchen', 'photo-caption')
+    expect(restored).toMatchObject({ isMain: true, quarterTurns: 1 })
+    expect(await restored?.file.text()).toBe('imagen de prueba')
+    expect(await getUnsubmittedFieldDrafts(account, 'visit')).toEqual(['fotos pendientes de adjuntar'])
+    await expect(addSyncQueueItem(account, { entityType: 'completion', action: 'upsert', inspectionId: 'visit', data: {} }))
+        .rejects.toThrow('Guarda o adjunta los borradores')
+})
+
 it('un reintento de rescate no sobrescribe una captura más nueva del mismo borrador', async () => {
     const newer = { description: 'Borrador nuevo' }
     const older = { description: 'Nunca reemplazar al nuevo' }
