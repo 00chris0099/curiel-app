@@ -1,4 +1,5 @@
 import { useEffect, useState, useCallback } from 'react';
+import { useAuthStore } from '../store/authStore';
 import toast from 'react-hot-toast';
 import { Loader } from '../components/Loader';
 import { CustomIcon } from '../components/CustomIcon';
@@ -7,6 +8,7 @@ import alertService from '../services/alert.service';
 import type { Alert, CreateAlertDto, GravityLevel } from '../types';
 
 export const Alerts = () => {
+    const canCreate = useAuthStore(({ user }) => Boolean(user?.isMasterAdmin || user?.role === 'supervisor' || user?.roles?.includes('supervisor')));
     const [isLoading, setIsLoading] = useState(true);
     const [alerts, setAlerts] = useState<Alert[]>([]);
     const [showForm, setShowForm] = useState(false);
@@ -101,7 +103,7 @@ export const Alerts = () => {
                     <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight text-gray-900 dark:text-white">Alertas</h1>
                     <p className="mt-1 text-xs sm:text-sm text-gray-500 dark:text-gray-400">Gestión de alertas e incidencias por niveles de gravedad.</p>
                 </div>
-                <button
+                {canCreate && <button
                     onClick={() => setShowForm(!showForm)}
                     className={`btn flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl text-xs font-semibold ${
                         showForm ? 'btn-secondary' : 'btn-primary'
@@ -109,11 +111,11 @@ export const Alerts = () => {
                 >
                     <CustomIcon name={showForm ? 'dots-three' : 'plus'} size="xs" tone={showForm ? 'mist' : 'white'} />
                     {showForm ? 'Cancelar' : 'Nueva Alerta'}
-                </button>
+                </button>}
             </div>
 
             {/* Form Modal */}
-            {showForm && (
+            {canCreate && showForm && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
                     <form onSubmit={handleSubmit} className="w-full max-w-lg rounded-2xl border border-gray-200 bg-white p-5 sm:p-6 shadow-2xl dark:border-gray-800 dark:bg-gray-900 space-y-4">
                         <div className="flex items-center justify-between border-b border-gray-100 pb-3 dark:border-gray-800">

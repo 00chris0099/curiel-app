@@ -3,16 +3,10 @@ import { CustomIcon } from '../../components/CustomIcon';
 
 type ExecutionHeaderProps = {
     projectName: string;
-    canComplete: boolean;
-    busyAction: string | null;
-    onComplete: () => void;
 };
 
 export const ExecutionHeader = ({
     projectName,
-    canComplete: _canComplete,
-    busyAction: _busyAction,
-    onComplete: _onComplete,
 }: ExecutionHeaderProps) => {
     const navigate = useNavigate();
 

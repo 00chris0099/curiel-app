@@ -1,0 +1,216 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { OfflineSyncItem, OfflineSyncItemPayload, SyncReceipt } from '../utils/offlineDb'
+import { clearUnsavedPhoto, protectPhotoWrite } from '../utils/unsavedPhotos'
+
+const { api, db } = vi.hoisted(() => ({
+    api: {
+        createExecutionArea: vi.fn(),
+        createExecutionObservation: vi.fn(),
+        createExecutionPhoto: vi.fn(),
+        updateExecutionSummary: vi.fn(),
+        updateExecutionArea: vi.fn(),
+        deleteExecutionObservation: vi.fn(),
+        getExecution: vi.fn(),
+        completeExecution: vi.fn(),
+        updateStatus: vi.fn(),
+    },
+    db: {
+        getPendingQueueItems: vi.fn(),
+        acknowledgeSyncItem: vi.fn(),
+        getServerIdForLocalId: vi.fn(),
+        getUnsubmittedFieldDrafts: vi.fn(),
+        updateSyncQueueItem: vi.fn(),
+        discardSyncQueueItem: vi.fn(),
+    },
+}))
+
+vi.mock('../api/axios', () => ({
+    getApiErrorMessage: (error: Error) => error.message,
+    isNetworkError: () => false,
+}))
+vi.mock('../services/inspection.service', () => ({ default: api }))
+vi.mock('../services/auth.service', () => ({ default: { getCurrentUser: () => ({ id: activeAccount }) } }))
+vi.mock('../utils/offlineDb', () => ({
+    ...db,
+    isCompletionItem: (item: OfflineSyncItem) =>
+        item.entityType === 'completion' || (item.entityType === 'status' && item.data.status === 'lista_revision'),
+}))
+
+import syncService from '../services/sync.service'
+
+const item = (id: string, payload: OfflineSyncItemPayload): OfflineSyncItem => ({
+    ...payload,
+    id,
+    inspectionId: 'inspection',
+    syncStatus: 'pending',
+    createdAt: '2026-11-30T00:00:00Z',
+    updatedAt: '2026-11-30T00:00:00Z',
+})
+const completion = item('completion', { entityType: 'completion', action: 'upsert', data: { completionId: 'stable-id' } })
+const cover = item('cover', {
+    entityType: 'photo', action: 'create', clientId: 'local-cover', data: { type: 'edificio', url: 'https://example.test/cover.jpg' },
+})
+let queue: OfflineSyncItem[]
+let activeAccount: string
+
+beforeEach(() => {
+    vi.resetAllMocks()
+    queue = []
+    activeAccount = 'test-account'
+    const mappings = new Map<string, string>()
+    db.getPendingQueueItems.mockImplementation(async () => [...queue])
+    db.getUnsubmittedFieldDrafts.mockResolvedValue([])
+    db.updateSyncQueueItem.mockImplementation(async (_account: string, id: string, patch: Partial<OfflineSyncItem>) => {
+        queue = queue.map(entry => entry.id === id ? { ...entry, ...patch } as OfflineSyncItem : entry)
+    })
+    db.acknowledgeSyncItem.mockImplementation(async (_account: string, change: OfflineSyncItem, receipt: SyncReceipt) => {
+        const serverId = receipt.area?.id || receipt.observation?.id || receipt.photo?.id
+        if (serverId && 'clientId' in change) mappings.set(change.clientId, serverId)
+        queue = queue.filter(({ id }) => id !== change.id)
+    })
+    db.getServerIdForLocalId.mockImplementation(async (_account: string, id: string) => mappings.get(id))
+    api.createExecutionArea.mockResolvedValue({ area: { id: 'db-area' } })
+    api.createExecutionObservation.mockResolvedValue({ observation: { id: 'db-observation' } })
+    api.createExecutionPhoto.mockResolvedValue({ photo: { id: 'db-photo' } })
+    api.completeExecution.mockResolvedValue({ inspection: { status: 'lista_revision' } })
+    api.updateExecutionSummary.mockResolvedValue({})
+})
+
+describe('sincronización de inspecciones', () => {
+    it('resuelve las dependencias locales y consulta al servidor antes de confirmar el cierre', async () => {
+        queue = [
+            completion,
+            item('evidence', {
+                entityType: 'photo', action: 'create', clientId: 'local-photo',
+                data: { type: 'observacion', areaId: 'local-area', observationId: 'local-observation', url: 'https://example.test/photo.jpg' },
+            }),
+            item('observation', {
+                entityType: 'observation', action: 'create', clientId: 'local-observation',
+                data: { areaId: 'local-area', title: 'Detalle', description: '', severity: 'leve', type: 'otro' },
+            }),
+            item('area', {
+                entityType: 'area', action: 'create', clientId: 'local-area',
+                data: { name: 'SALA', category: 'interior' },
+            }),
+        ]
+        await syncService.syncPendingInspectionChanges('test-account', 'inspection')
+        expect(api.createExecutionPhoto).toHaveBeenCalledWith('inspection', expect.objectContaining({
+            areaId: 'db-area', observationId: 'db-observation', clientId: 'local-photo',
+        }), undefined)
+        expect(db.acknowledgeSyncItem.mock.calls.map(([, change]) => change.id)).toEqual(['area', 'observation', 'evidence', 'completion'])
+        expect(api.updateStatus).not.toHaveBeenCalled()
+    })
+
+    it('mantiene pendiente el cierre si se pierde la respuesta de una foto y reintenta con la misma clave', async () => {
+        queue = [cover, completion]
+        api.createExecutionPhoto.mockRejectedValueOnce(new Error('Se perdió la respuesta'))
+        const first = await syncService.syncPendingInspectionChanges('test-account', 'inspection')
+        expect(first).toEqual([{ id: 'cover', success: false, message: 'Se perdió la respuesta' }])
+        expect(api.completeExecution).not.toHaveBeenCalled()
+        expect(queue.map(({ id }) => id)).toEqual([cover.id, completion.id])
+
+        await syncService.syncPendingInspectionChanges('test-account', 'inspection')
+        expect(api.createExecutionPhoto.mock.calls[0][1]).toEqual(api.createExecutionPhoto.mock.calls[1][1])
+        expect(api.completeExecution).toHaveBeenCalledOnce()
+        expect(queue).toEqual([])
+    })
+
+    it('recupera notas métricas y cierres que quedaron en la cola de la versión anterior', async () => {
+        queue = [
+            item('status', { entityType: 'status', action: 'upsert', data: { status: 'lista_revision' } }),
+            item('legacy-metric', {
+                entityType: 'observation', action: 'create', clientId: 'local-observation',
+                data: { areaId: 'metrico', title: 'Obs. Métrica', description: 'Nota recuperada', severity: 'leve', type: 'otro' },
+            }),
+        ]
+        await syncService.syncPendingInspectionChanges('test-account', 'inspection')
+        expect(api.updateExecutionSummary).toHaveBeenCalledWith('inspection', { metricNotes: 'Nota recuperada' })
+        expect(api.createExecutionObservation).not.toHaveBeenCalled()
+        expect(api.completeExecution).toHaveBeenCalledOnce()
+    })
+
+    it('aísla una foto rechazada y confirma otras evidencias, pero no envía el cierre', async () => {
+        const invalid = { ...cover, id: 'heic', clientId: 'local-heic' }
+        queue = [invalid, cover, completion]
+        api.createExecutionPhoto.mockRejectedValueOnce(Object.assign(new Error('Foto incompatible'), {
+            isAxiosError: true, response: { status: 400, data: { error: { code: 'INVALID_FILE_TYPE' } } },
+        }))
+        await syncService.syncPendingInspectionChanges('test-account', 'inspection', true, true)
+        expect(api.createExecutionPhoto).toHaveBeenCalledTimes(2)
+        expect(queue.map(({ id }) => id)).toEqual(['heic', 'completion'])
+        expect(queue[0]).toMatchObject({ errorCode: 'INVALID_FILE_TYPE', syncStatus: 'failed' })
+        await syncService.syncPendingInspectionChanges('test-account', 'inspection', true, true)
+        expect(api.createExecutionPhoto).toHaveBeenCalledTimes(2)
+        expect(api.completeExecution).not.toHaveBeenCalled()
+    })
+
+    it('revisa eliminaciones antiguas sin versión y confirma solo la versión comparada', async () => {
+        const updatedAt = '2026-12-01T12:00:00.000Z'
+        queue = [item('delete', { entityType: 'observation', action: 'delete', targetId: 'observation-server' })]
+        await syncService.syncPendingInspectionChanges('test-account')
+        expect(api.deleteExecutionObservation).not.toHaveBeenCalled()
+        api.getExecution.mockResolvedValue({ observations: [{ id: 'observation-server', updatedAt, title: 'Editada' }] })
+        const review = await syncService.getConflictReview('test-account', queue[0])
+        expect(review.fields).toContainEqual({ key: 'title', server: 'Editada', proposed: null })
+        await syncService.confirmConflictReview('test-account', review)
+        api.deleteExecutionObservation.mockResolvedValue({})
+        await syncService.syncPendingInspectionChanges('test-account')
+        expect(api.deleteExecutionObservation).toHaveBeenCalledWith('inspection', 'observation-server', updatedAt)
+    })
+
+    it('espera a guardar o descartar explícitamente una captura temporal antes del cierre', async () => {
+        queue = [completion]
+        const file = new File(['original'], 'evidencia.jpg', { type: 'image/jpeg' })
+        await protectPhotoWrite('test-account', 'inspection', file, async () => { throw new Error('Sin espacio') }, 'test-recovery')
+        try {
+            await syncService.syncPendingInspectionChanges('test-account', 'inspection')
+            expect(api.completeExecution).not.toHaveBeenCalled()
+            expect(queue).toEqual([completion])
+        } finally { clearUnsavedPhoto('test-recovery') }
+        await syncService.syncPendingInspectionChanges('test-account', 'inspection')
+        expect(api.completeExecution).toHaveBeenCalledOnce()
+    })
+
+    it('dos disparos simultáneos no reenvían las operaciones ya confirmadas', async () => {
+        queue = [cover]
+        await Promise.all([
+            syncService.syncPendingInspectionChanges('test-account', 'inspection'),
+            syncService.syncPendingInspectionChanges('test-account', 'inspection'),
+        ])
+        expect(api.createExecutionPhoto).toHaveBeenCalledOnce()
+    })
+
+    it('conserva cambios antiguos sin base y solo los envía después de comparar con el servidor', async () => {
+        queue = [item('old-change', { entityType: 'area', action: 'update', targetId: 'area-server', data: { notes: 'Texto local' } })]
+        db.updateSyncQueueItem.mockImplementation(async (_account: string, id: string, patch: Partial<OfflineSyncItem>) => {
+            queue = queue.map(entry => entry.id === id ? { ...entry, ...patch } as OfflineSyncItem : entry)
+        })
+        await syncService.syncPendingInspectionChanges('test-account', undefined, true, true)
+        expect(api.updateExecutionArea).not.toHaveBeenCalled()
+        expect(queue[0].errorCode).toBe('OFFLINE_REVIEW_REQUIRED')
+        await syncService.syncPendingInspectionChanges('test-account')
+        expect(api.updateExecutionArea).not.toHaveBeenCalled()
+        api.getExecution.mockResolvedValue({ areas: [{ id: 'area-server', notes: 'Texto actual' }] })
+        const review = await syncService.getConflictReview('test-account', queue[0])
+        expect(review.fields).toEqual([{ key: 'notes', server: 'Texto actual', proposed: 'Texto local' }])
+        await syncService.confirmConflictReview('test-account', review)
+        api.updateExecutionArea.mockResolvedValue({})
+        await syncService.syncPendingInspectionChanges('test-account', undefined, true, true)
+        expect(api.updateExecutionArea).toHaveBeenCalledWith('inspection', 'area-server', {
+            notes: 'Texto local', expected: { notes: 'Texto actual' },
+        })
+        expect(queue).toEqual([])
+    })
+
+    it('no envía mutaciones de una cuenta anterior al cambiar de cuenta durante la cola', async () => {
+        queue = [cover];
+        db.getPendingQueueItems.mockImplementationOnce(async () => {
+            activeAccount = 'other-account'
+            return queue
+        })
+        await expect(syncService.syncPendingInspectionChanges('test-account', 'inspection')).rejects.toThrow('La cuenta cambió')
+        expect(api.createExecutionPhoto).not.toHaveBeenCalled()
+        expect(db.acknowledgeSyncItem).not.toHaveBeenCalled()
+        expect(db.updateSyncQueueItem).not.toHaveBeenCalled()
+    })
+})

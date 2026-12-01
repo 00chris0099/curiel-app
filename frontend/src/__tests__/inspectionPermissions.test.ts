@@ -67,6 +67,10 @@ describe('isAdminOrArchitect', () => {
 });
 
 describe('canCreateInspection', () => {
+    it('el supervisor puede crear inspecciones', () => {
+        expect(canCreateInspection(makeUser({ role: 'supervisor' }))).toBe(true);
+    });
+
     it('admin puede crear', () => {
         expect(canCreateInspection(makeUser({ role: 'admin' }))).toBe(true);
     });
@@ -196,6 +200,13 @@ describe('canApproveInspectionReport', () => {
 });
 
 describe('canGenerateInspectionReport', () => {
+    it('el supervisor solo ve informes en revisión o finalizados', () => {
+        const user = makeUser({ role: 'supervisor' });
+        expect(canGenerateInspectionReport(makeInspection({ status: 'en_proceso' }), user)).toBe(false);
+        expect(canGenerateInspectionReport(makeInspection({ status: 'lista_revision' }), user)).toBe(true);
+        expect(canGenerateInspectionReport(makeInspection({ status: 'finalizada' }), user)).toBe(true);
+    });
+
     it('admin siempre puede generar', () => {
         expect(canGenerateInspectionReport(makeInspection({ status: 'pendiente' }), makeUser({ role: 'admin' }))).toBe(true);
     });

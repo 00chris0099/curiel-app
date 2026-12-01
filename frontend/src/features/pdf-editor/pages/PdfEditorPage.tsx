@@ -63,6 +63,7 @@ export function PdfEditorPage() {
     if (!inspectionId) return;
 
     let cancelled = false;
+    const reportRequest = new AbortController();
 
     const loadInitial = async () => {
       setLoadState('loading');
@@ -115,7 +116,10 @@ export function PdfEditorPage() {
       try {
         setLoadMessage('Descargando informe de la inspección...');
         const { default: inspectionService } = await import('../../../services/inspection.service');
-        const blob = await inspectionService.downloadReport(inspectionId);
+        const blob = await inspectionService.downloadReport(inspectionId, {
+          signal: reportRequest.signal,
+          onPending: () => setLoadMessage('Preparando el informe en segundo plano...'),
+        });
         if (cancelled) return;
 
         const arrayBuffer = await blob.arrayBuffer();
@@ -142,7 +146,7 @@ export function PdfEditorPage() {
 
     loadInitial();
 
-    return () => { cancelled = true; };
+    return () => { cancelled = true; reportRequest.abort(); };
   }, [inspectionId, setDocument, markClean, loadPdf]);
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {

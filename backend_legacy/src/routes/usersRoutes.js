@@ -15,7 +15,7 @@ router.get('/profile', userController.getProfile);
 router.get('/stats', authorize('admin'), userController.getUserStats);
 
 // GET /api/v1/users/inspectors - Lista de inspectores activos
-router.get('/inspectors', authorize('admin', 'arquitecto'), userController.getInspectors);
+router.get('/inspectors', authorize('admin', 'arquitecto', 'supervisor'), userController.getInspectors);
 
 // GET /api/v1/users - Listar todos los usuarios (solo admin)
 router.get('/', authorize('admin'), userController.getAllUsers);

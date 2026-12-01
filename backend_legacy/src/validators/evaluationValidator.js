@@ -1,4 +1,21 @@
 const Joi = require('joi');
+const weekRange = {
+    weekStart: Joi.date().iso().required(),
+    weekEnd: Joi.date().iso().min(Joi.ref('weekStart')).required(),
+};
+const evaluationStatus = Joi.string().valid('borrador', 'confirmada', 'enviada');
+const dateRangeSchema = Joi.object(weekRange);
+const rankingRangeSchema = Joi.object({
+    weekStart: Joi.date().iso(),
+    weekEnd: Joi.date().iso().min(Joi.ref('weekStart')),
+}).and('weekStart', 'weekEnd');
+const evaluationFiltersSchema = Joi.object({
+    evaluatedUserId: Joi.string().uuid(),
+    supervisorId: Joi.string().uuid(),
+    status: evaluationStatus,
+    page: Joi.number().integer().min(1).max(100000).default(1),
+    limit: Joi.number().integer().min(1).max(100).default(20),
+});
 
 const createEvaluationSchema = Joi.object({
     evaluatedUserId: Joi.string().uuid().required().messages({
@@ -19,10 +36,10 @@ const createEvaluationSchema = Joi.object({
 const updateEvaluationSchema = Joi.object({
     notes: Joi.string().optional().allow('', null),
     actions: Joi.string().optional().allow('', null),
-    status: Joi.string().valid('borrador', 'confirmada', 'enviada').optional()
+    status: evaluationStatus.optional()
 });
 
 module.exports = {
     createEvaluationSchema,
-    updateEvaluationSchema
+    updateEvaluationSchema, dateRangeSchema, rankingRangeSchema, evaluationFiltersSchema,
 };

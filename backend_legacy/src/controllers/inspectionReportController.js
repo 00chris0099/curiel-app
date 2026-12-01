@@ -1,304 +1,145 @@
+const fs = require('fs/promises');
 const inspectionReportService = require('../services/inspectionReportService');
 const reportJobQueue = require('../services/reportJobQueue');
 const { asyncHandler, AppError } = require('../middlewares/errorHandler');
 const { createAuditLog } = require('../middlewares/auditLog');
-const logger = require('../utils/logger');
 const { buildInspectionReportHtml } = require('../pdf/inspectionReportTemplate');
 const { downloadAndSaveToDrive } = require('../services/googleDocsService');
 const { getTokens } = require('../services/googleTokenStore');
-const adminSignatureService = require('../services/adminSignatureService');
+const { startAuthorization } = require('../services/googleOAuthService');
 
-const downloadInspectionReport = asyncHandler(async (req, res) => {
-    const jobStatus = reportJobQueue.getStatus(req.params.id);
-    if (jobStatus && (jobStatus.status === 'pending' || jobStatus.status === 'processing')) {
-        return res.status(202).json({
-            success: true,
-            message: 'El informe se está generando. Intente nuevamente en unos segundos.',
-            data: { jobStatus: jobStatus.status, retries: jobStatus.retries }
-        });
+const versionPattern = /^[\da-f]{64}$/;
+const reportTypes = {
+    pdf: 'application/pdf',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+};
+
+function requestedVersion(req) {
+    const requested = req.query.version;
+    if (requested !== undefined && (typeof requested !== 'string' || !versionPattern.test(requested))) {
+        throw new AppError('La versión del informe no es válida', 400, 'INVALID_REPORT_VERSION');
     }
+    return requested;
+}
 
-    const result = await inspectionReportService.generateInspectionReport(
-        req.params.id,
-        req.userId,
-        req.userRole,
-        req.isMasterAdmin
-    );
-
-    if (result.fromCache && result.cloudUrl) {
-        await createAuditLog(req.userId, 'download_inspection_report_cached', 'Inspection', req.params.id);
+async function currentSnapshot(req) {
+    const requested = requestedVersion(req);
+    const snapshot = await inspectionReportService.loadSnapshot(req.inspection);
+    if (requested && requested !== snapshot.version) {
+        throw new AppError('La inspección cambió. Actualiza la vista previa para descargar la última versión.', 409, 'REPORT_VERSION_CHANGED');
     }
+    return snapshot;
+}
 
-    const pdfBuffer = result.buffer;
+function jobStatus(job, version) {
+    return {
+        version,
+        status: job?.status || 'idle',
+        retries: job?.retries || 0,
+        enqueuedAt: job?.enqueuedAt,
+        completedAt: job?.completedAt,
+        ...(job?.status === 'failed' ? { error: job.error || 'No se pudo generar el informe' } : {}),
+    };
+}
 
-    if (!pdfBuffer || !Buffer.isBuffer(pdfBuffer) || pdfBuffer.length < 1000) {
-        throw new AppError('El PDF generado es inválido o está incompleto', 500, 'INVALID_PDF_BUFFER');
+async function reportForDownload(req, res, format) {
+    const snapshot = await currentSnapshot(req);
+    const available = await inspectionReportService.findExport(snapshot, format);
+    if (available) return { ...available, version: snapshot.version };
+    let job = inspectionReportService.queueExport(snapshot, format, { retry: req.query.retry === '1' });
+    if (job.status === 'completed' && job.result.path) {
+        const exists = await fs.access(job.result.path).then(() => true, () => false);
+        if (!exists) {
+            reportJobQueue.forgetCompleted(req.params.id, snapshot.version, format, snapshot.archived);
+            job = inspectionReportService.queueExport(snapshot, format);
+        }
     }
-
-    if (pdfBuffer.subarray(0, 4).toString() !== '%PDF') {
-        throw new AppError('El archivo generado no es un PDF válido', 500, 'INVALID_PDF_HEADER');
+    if (job.status === 'failed') {
+        throw new AppError(job.error || 'No se pudo generar el informe', 422, 'REPORT_EXPORT_FAILED');
     }
+    if (job.status !== 'completed') {
+        res.set({ 'Retry-After': '3', 'X-Report-Version': snapshot.version }).status(202).json({ success: true, data: jobStatus(job, snapshot.version) });
+        return null;
+    }
+    return { ...job.result, version: snapshot.version };
+}
 
-    await createAuditLog(req.userId, 'generate_inspection_report', 'Inspection', req.params.id);
-
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="informe-inspeccion-${req.params.id}.pdf"`);
-    res.setHeader('Content-Length', pdfBuffer.length);
-    return res.end(pdfBuffer);
+const download = (format) => asyncHandler(async (req, res, next) => {
+    res.set('Cache-Control', 'private, no-store');
+    const result = await reportForDownload(req, res, format);
+    if (!result) return;
+    await createAuditLog(req.userId, format === 'pdf' ? 'download_inspection_report' : 'download_inspection_report_docx', 'Inspection', req.params.id);
+    res.set({ 'Content-Type': reportTypes[format], 'X-Report-Version': result.version });
+    return res.download(result.path, result.filename, { cacheControl: false }, (error) => {
+        if (error) next(error);
+    });
 });
 
 const getReportJobStatus = asyncHandler(async (req, res) => {
-    const status = reportJobQueue.getStatus(req.params.id);
-    if (!status) {
-        return res.json({
-            success: true,
-            data: { status: 'idle', message: 'No hay trabajo de generación en cola' }
-        });
+    res.set('Cache-Control', 'private, no-store');
+    const format = req.query.format ?? 'pdf';
+    if (format !== 'pdf' && format !== 'docx') {
+        throw new AppError('Formato de informe inválido', 400, 'INVALID_REPORT_FORMAT');
     }
-    return res.json({ success: true, data: status });
+    const { version, archived } = await inspectionReportService.getExportScope(req.inspection, requestedVersion(req));
+    const job = reportJobQueue.getStatus(req.params.id, version, format, archived);
+    return res.json({ success: true, data: jobStatus(job, version) });
+});
+
+const getReportDelivery = asyncHandler(async (req, res) => {
+    const data = await require('../services/finalReportDelivery').getDeliveryStatus(req.params.id);
+    res.set('Cache-Control', 'private, no-store').json({ success: true, data });
+});
+
+const retryReportDelivery = asyncHandler(async (req, res) => {
+    const data = await require('../services/finalReportDelivery').retryDelivery(req.params.id);
+    await createAuditLog(req.userId, 'retry_inspection_report_delivery', 'Inspection', req.params.id);
+    res.set('Cache-Control', 'private, no-store').status(202).json({ success: true, data });
 });
 
 const getReportPreview = asyncHandler(async (req, res) => {
-    const inspectionId = req.params.id;
-    const { prisma } = require('../lib/databases');
-
-    const inspection = await prisma.inspecciones.inspection.findUnique({
-        where: { id: inspectionId },
-        include: {
-            statusHistory: { orderBy: { createdAt: 'desc' }, take: 1 }
-        }
-    });
-
-    if (!inspection) {
-        throw new AppError('Inspección no encontrada', 404, 'INSPECTION_NOT_FOUND');
+    const snapshot = await currentSnapshot(req);
+    const html = buildInspectionReportHtml(snapshot.report, { preview: true, archived: snapshot.archived });
+    try {
+        inspectionReportService.queueExport(snapshot, 'pdf');
+    } catch (error) {
+        if (error.code !== 'REPORT_QUEUE_FULL') throw error;
     }
-
-    const [areas, observations, photos, summary, signatures] = await Promise.all([
-        prisma.inspecciones.inspectionArea.findMany({
-            where: { inspectionId },
-            orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
-        }),
-        prisma.inspecciones.inspectionObservation.findMany({
-            where: { inspectionId },
-            orderBy: [{ areaId: 'asc' }, { createdAt: 'asc' }]
-        }),
-        prisma.media.photo.findMany({
-            where: { inspectionId },
-            orderBy: { createdAt: 'asc' }
-        }),
-        prisma.inspecciones.inspectionSummary.findUnique({
-            where: { inspectionId }
-        }),
-        prisma.media.signature.findMany({
-            where: { inspectionId }
-        })
-    ]);
-
-    const metadata = inspectionReportService._parseInspectionMetadata(inspection.notes);
-    const sortedAreas = inspectionReportService._sortAreas(areas.map(a => ({ ...a })));
-    const sortedObservations = observations.map(obs => ({ ...obs }));
-    const inspectorSignature = signatures.find(s => s.signatureType === 'inspector') || null;
-    const recommendationGroups = inspectionReportService._buildRecommendationGroups(sortedObservations, summary);
-    const adminSignature = await adminSignatureService.getSignature();
-
-    const html = buildInspectionReportHtml({
-        inspection,
-        metadata,
-        areas: sortedAreas,
-        observations: sortedObservations,
-        photos: photos.map(p => ({ ...p })),
-        summary: summary ? { ...summary } : null,
-        recommendations: recommendationGroups,
-        inspectorSignature: inspectorSignature ? { ...inspectorSignature } : null,
-        adminSignature,
-        logoUrl: require('../config').pdf.companyLogo,
-        generatedAt: new Date().toISOString()
-    });
-
-    res.setHeader('Content-Type', 'text/html; charset=utf-8');
-    return res.send(html);
+    return res.set({
+        'Cache-Control': 'private, no-store',
+        'Content-Security-Policy': "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; sandbox",
+        'Referrer-Policy': 'no-referrer',
+        'X-Report-Version': snapshot.version,
+        'Content-Type': 'text/html; charset=utf-8',
+    }).send(html);
 });
 
-const openInGoogleDocs = asyncHandler(async (req, res) => {
-    const inspectionId = req.params.id;
-    const { prisma } = require('../lib/databases');
-
-    const inspection = await prisma.inspecciones.inspection.findUnique({
-        where: { id: inspectionId },
-        include: {
-            statusHistory: { orderBy: { createdAt: 'desc' }, take: 1 }
-        }
-    });
-
-    if (!inspection) {
-        throw new AppError('Inspección no encontrada', 404, 'INSPECTION_NOT_FOUND');
-    }
-
-    const [areas, observations, photos, summary, signatures] = await Promise.all([
-        prisma.inspecciones.inspectionArea.findMany({
-            where: { inspectionId },
-            orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
-        }),
-        prisma.inspecciones.inspectionObservation.findMany({
-            where: { inspectionId },
-            orderBy: [{ areaId: 'asc' }, { createdAt: 'asc' }]
-        }),
-        prisma.media.photo.findMany({
-            where: { inspectionId },
-            orderBy: { createdAt: 'asc' }
-        }),
-        prisma.inspecciones.inspectionSummary.findUnique({
-            where: { inspectionId }
-        }),
-        prisma.media.signature.findMany({
-            where: { inspectionId }
-        })
-    ]);
-
-    const metadata = inspectionReportService._parseInspectionMetadata(inspection.notes);
-    const sortedAreas = inspectionReportService._sortAreas(areas.map(a => ({ ...a })));
-    const sortedObservations = observations.map(obs => ({ ...obs }));
-    const inspectorSignature = signatures.find(s => s.signatureType === 'inspector') || null;
-    const recommendationGroups = inspectionReportService._buildRecommendationGroups(sortedObservations, summary);
-    const adminSignature = await adminSignatureService.getSignature();
-
-    const html = buildInspectionReportHtml({
-        inspection,
-        metadata,
-        areas: sortedAreas,
-        observations: sortedObservations,
-        photos: photos.map(p => ({ ...p })),
-        summary: summary ? { ...summary } : null,
-        recommendations: recommendationGroups,
-        inspectorSignature: inspectorSignature ? { ...inspectorSignature } : null,
-        adminSignature,
-        logoUrl: require('../config').pdf.companyLogo,
-        generatedAt: new Date().toISOString()
-    });
-
-    const webhookUrl = process.env.N8N_TRANSFORM_WEBHOOK || 'https://aimachristian-n8n.ajcxjb.easypanel.host/webhook/transformarhtml';
-
-    let webhookResult;
-    try {
-        webhookResult = await fetch(webhookUrl, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                inspectionId,
-                projectName: inspection.projectName,
-                clientName: inspection.clientName,
-                html,
-            }),
-            signal: AbortSignal.timeout(120000),
-        });
-    } catch (fetchErr) {
-        logger.error('[WebHook] Error sending HTML to transform webhook', { error: fetchErr.message });
-        throw new AppError('No se pudo procesar el documento en el servicio externo', 502, 'WEBHOOK_ERROR');
-    }
-
-    if (!webhookResult.ok) {
-        const text = await webhookResult.text().catch(() => '');
-        logger.error('[WebHook] Transform webhook returned error', { status: webhookResult.status, body: text });
-        throw new AppError('El servicio externo retornó un error', 502, 'WEBHOOK_RESPONSE_ERROR');
-    }
-
-    const responseData = await webhookResult.json().catch(() => null);
-    const docUrl = responseData?.url || responseData?.documentUrl || responseData?.data?.url || null;
-
-    if (!docUrl) {
-        logger.error('[WebHook] No URL in webhook response', { data: responseData });
-        throw new AppError('El servicio externo no retornó una URL de documento', 502, 'WEBHOOK_NO_URL');
-    }
-
-    await createAuditLog(req.userId, 'open_in_google_docs', 'Inspection', inspectionId);
-
-    return res.json({
-        success: true,
-        data: {
-            url: docUrl,
-            title: `Informe de Inspeccion — ${inspection.projectName}`
-        }
-    });
+const openInGoogleDocs = asyncHandler(async (_req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    throw new AppError('La creación automática de Google Docs se retiró. Usa Descargar Word para obtener un informe editable.', 410, 'GOOGLE_DOCS_EXPORT_RETIRED');
 });
 
 const downloadAndSaveToDriveController = asyncHandler(async (req, res) => {
-    const inspectionId = req.params.id;
-    const { prisma } = require('../lib/databases');
-
-    const inspection = await prisma.inspecciones.inspection.findUnique({
-        where: { id: inspectionId },
-        include: {
-            statusHistory: { orderBy: { createdAt: 'desc' }, take: 1 }
-        }
-    });
-
-    if (!inspection) {
-        throw new AppError('Inspección no encontrada', 404, 'INSPECTION_NOT_FOUND');
-    }
-
-    const [areas, observations, photos, summary, signatures] = await Promise.all([
-        prisma.inspecciones.inspectionArea.findMany({
-            where: { inspectionId },
-            orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
-        }),
-        prisma.inspecciones.inspectionObservation.findMany({
-            where: { inspectionId },
-            orderBy: [{ areaId: 'asc' }, { createdAt: 'asc' }]
-        }),
-        prisma.media.photo.findMany({
-            where: { inspectionId },
-            orderBy: { createdAt: 'asc' }
-        }),
-        prisma.inspecciones.inspectionSummary.findUnique({
-            where: { inspectionId }
-        }),
-        prisma.media.signature.findMany({
-            where: { inspectionId }
-        })
-    ]);
-
-    const metadata = inspectionReportService._parseInspectionMetadata(inspection.notes);
-    const sortedAreas = inspectionReportService._sortAreas(areas.map(a => ({ ...a })));
-    const sortedObservations = observations.map(obs => ({ ...obs }));
-    const inspectorSignature = signatures.find(s => s.signatureType === 'inspector') || null;
-    const recommendationGroups = inspectionReportService._buildRecommendationGroups(sortedObservations, summary);
-    const adminSignature = await adminSignatureService.getSignature();
-
+    res.set('Cache-Control', 'private, no-store');
     const userTokens = getTokens(req.userId);
-
-    if (!userTokens || userTokens.expired) {
-        const backendUrl = process.env.BACKEND_URL || 'http://localhost:4000';
-        const authUrl = `${backendUrl}/api/v1/auth/google?inspectionId=${inspectionId}`;
-        return res.json({
-            success: false,
-            requiresAuth: true,
-            data: { authUrl }
-        });
+    if (!userTokens) {
+        const authUrl = startAuthorization(res, req.userId, req.params.id);
+        return res.json({ success: false, requiresAuth: true, data: { authUrl } });
     }
-
-    const result = await downloadAndSaveToDrive({
-        inspection,
-        metadata,
-        areas: sortedAreas,
-        observations: sortedObservations,
-        photos: photos.map(p => ({ ...p })),
-        summary: summary ? { ...summary } : null,
-        recommendations: recommendationGroups,
-        inspectorSignature: inspectorSignature ? { ...inspectorSignature } : null,
-        adminSignature,
-    }, userTokens);
-
-    await createAuditLog(req.userId, 'download_and_save_to_drive', 'Inspection', inspectionId);
-
-    res.setHeader('Content-Type', 'application/pdf');
-    res.setHeader('Content-Disposition', `attachment; filename="informe-inspeccion-${inspection.projectName || inspectionId}.pdf"`);
-    res.setHeader('Content-Length', result.pdfBuffer.length);
-    return res.end(result.pdfBuffer);
+    const report = await reportForDownload(req, res, 'pdf');
+    if (!report) return;
+    const pdfBuffer = await fs.readFile(report.path);
+    await downloadAndSaveToDrive(pdfBuffer, report.filename, userTokens);
+    await createAuditLog(req.userId, 'download_and_save_to_drive', 'Inspection', req.params.id);
+    return res.attachment(report.filename).type('pdf').send(pdfBuffer);
 });
 
 module.exports = {
-    downloadInspectionReport,
+    downloadInspectionReport: download('pdf'),
+    downloadInspectionReportDocx: download('docx'),
     getReportJobStatus,
+    getReportDelivery,
+    retryReportDelivery,
     getReportPreview,
     openInGoogleDocs,
     downloadAndSaveToDriveController

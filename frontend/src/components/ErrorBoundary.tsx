@@ -1,5 +1,5 @@
 import { Component, type ErrorInfo, type ReactNode } from 'react';
-import * as Sentry from '@sentry/react';
+import { reportError } from '../utils/monitoring';
 import { CustomIcon } from './CustomIcon';
 
 type ErrorBoundaryProps = {
@@ -26,7 +26,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
 
     componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-        Sentry.captureException(error, { contexts: { react: { componentStack: errorInfo.componentStack } } });
+        reportError(error, errorInfo.componentStack);
     }
 
     handleRetry = () => {

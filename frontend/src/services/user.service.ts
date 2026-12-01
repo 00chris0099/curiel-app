@@ -45,8 +45,8 @@ interface CreateUserApiPayload {
 }
 
 const userService = {
-    async getInspectors(): Promise<User[]> {
-        const response = await apiClient.get<ApiResponse<User[]>>('/users/inspectors');
+    async getInspectors(): Promise<Array<Pick<User, 'id' | 'fullName'>>> {
+        const response = await apiClient.get<ApiResponse<Array<Pick<User, 'id' | 'fullName'>>>>('/users/inspectors');
         return response.data.data ?? [];
     },
 

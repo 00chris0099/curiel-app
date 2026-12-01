@@ -14,7 +14,7 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-curiel}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-curiel_password}
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -39,16 +39,18 @@ services:
       API_VERSION: ${API_VERSION:-v1}
       DATABASE_URL: ${DATABASE_URL:-postgresql://curiel:curiel_password@postgres:5432/curiel_db}
       DATABASE_SSL: ${DATABASE_SSL:-false}
-      JWT_SECRET: ${JWT_SECRET:-CHANGE_ME_GENERATE_64_BYTE_HEX_SECRET}
-      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-7d}
+      DATABASE_ALLOW_PRIVATE_PLAINTEXT: "true"
+      JWT_SECRET: ${JWT_SECRET:?Define JWT_SECRET en el archivo .env}
       JWT_REFRESH_EXPIRES_IN: ${JWT_REFRESH_EXPIRES_IN:-30d}
       CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:3000}
       FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
       BACKEND_URL: ${BACKEND_URL:-http://localhost:4000}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@curiel.com}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin123}
+      BOOTSTRAP_ADMIN_EMAIL: ${BOOTSTRAP_ADMIN_EMAIL:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+    volumes:
+      - report_storage:/app/storage/reports
     ports:
-      - "4000:4000"
+      - "127.0.0.1:4000:4000"
     networks:
       - curiel-network
 
@@ -62,12 +64,13 @@ services:
     environment:
       VITE_API_URL: ${VITE_API_URL:-http://localhost:4000/api/v1}
     ports:
-      - "3000:80"
+      - "127.0.0.1:3000:80"
     networks:
       - curiel-network
 
 volumes:
   postgres_data:
+  report_storage:
 
 networks:
   curiel-network:

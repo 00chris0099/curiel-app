@@ -73,10 +73,6 @@ export function useEditorCanvas() {
     });
   }, []);
 
-  const setZoom = useCallback((_zoom: number) => {
-    // Zoom is now handled directly in EditorCanvas via viewport transform
-  }, []);
-
   const addText = useCallback((text: string, options?: Record<string, unknown>) => {
     if (!fabricRef.current) return;
     const textbox = new Textbox(text, {
@@ -220,7 +216,6 @@ export function useEditorCanvas() {
     containerRef,
     initCanvas,
     getCanvas,
-    setZoom,
     addText,
     addRect,
     addCircle,

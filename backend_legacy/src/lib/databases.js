@@ -2,23 +2,9 @@ const { PrismaClient } = require('@prisma/client');
 const { PrismaPg } = require('@prisma/adapter-pg');
 const { createPool } = require('./dbConnection');
 
-/**
- * Resuelve la URL de la base de datos.
- * Modo NUEVO (recomendado): una sola base de datos con DATABASE_URL
- *   (ej. Supabase). Si no está definida, cae al primer microservicio
- *   (DATABASE_URL_AUTH) para no romper despliegues anteriores.
- */
 function resolveDatabaseUrl() {
-    if (process.env.DATABASE_URL) {
-        return process.env.DATABASE_URL;
-    }
-    if (process.env.DATABASE_URL_AUTH) {
-        return process.env.DATABASE_URL_AUTH;
-    }
-    throw new Error(
-        'No se encontró DATABASE_URL. Define DATABASE_URL (base única) ' +
-        'o DATABASE_URL_AUTH (microservicios).'
-    );
+    if (process.env.DATABASE_URL) return process.env.DATABASE_URL;
+    throw new Error('No se encontró DATABASE_URL para la base PostgreSQL unificada');
 }
 
 function createClient(databaseUrl) {

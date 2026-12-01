@@ -39,6 +39,7 @@ const createKey = asyncHandler(async (req, res) => {
 
     await createAuditLog(req.userId, 'create_api_key', 'ApiKey', key.id, { name, type });
 
+    res.setHeader('Cache-Control', 'no-store');
     res.status(201).json({
         success: true,
         message: 'API key creada exitosamente',
@@ -47,9 +48,11 @@ const createKey = asyncHandler(async (req, res) => {
 });
 
 const updateKey = asyncHandler(async (req, res) => {
-    const key = await apiKeyService.update(req.params.id, req.body);
+    const { name, isActive, description, expiresAt } = req.body;
+    const changes = { name, isActive, description, expiresAt };
+    const key = await apiKeyService.update(req.params.id, changes);
 
-    await createAuditLog(req.userId, 'update_api_key', 'ApiKey', key.id, req.body);
+    await createAuditLog(req.userId, 'update_api_key', 'ApiKey', key.id, changes);
 
     res.json({
         success: true,

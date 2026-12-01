@@ -188,7 +188,7 @@ export const Clients = () => {
         if (!confirmed) return;
 
         try {
-            await clientService.delete(client.id, isMasterAdmin);
+            await clientService.delete(client.id);
             toast.success('Cliente eliminado exitosamente');
             loadClients();
         } catch (error: unknown) {

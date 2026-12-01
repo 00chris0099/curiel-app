@@ -1,18 +1,20 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { getApiErrorMessage } from '../api/axios';
+import { canUseOfflineSnapshot, getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
 import { Loader } from '../components/Loader';
-import { ReportPreview } from '../components/inspections/ReportPreview';
+import { ReportDeliveryStatus } from '../components/inspections/ReportDeliveryStatus';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import inspectionService from '../services/inspection.service';
+import { isInspectionUnavailable } from '../services/fieldExecution.service';
 import { useAuthStore } from '../store/authStore';
 import type { Inspection, InspectionStatus, UpdateInspectionStatusDto } from '../types';
 import { inspectionStatusIconMap } from '../utils/iconSystem';
 import { canGenerateInspectionReport } from '../utils/inspectionPermissions';
+import syncService from '../services/sync.service';
 import { getInspectionLocationLabel, getInspectorName, parseDepartmentInspectionNotes, buildDepartmentInspectionNotes } from '../utils/inspectionMetadata';
-import { saveCachedInspectionDetail, getCachedInspectionDetail } from '../utils/offlineDb';
+import { saveCachedInspectionDetail, getCachedInspectionDetail, forgetExecutionSnapshot } from '../utils/offlineDb';
 import {
     buildStatusUpdatePayload,
     getAllowedStatusActions,
@@ -20,6 +22,8 @@ import {
     inspectionStatusLabels,
     type StatusActionConfig,
 } from '../utils/inspectionStatus';
+
+const ReportPreview = lazy(() => import('../components/inspections/ReportPreview').then(({ ReportPreview }) => ({ default: ReportPreview })));
 
 type StatusModalState = {
     reasonCode: string;
@@ -57,8 +61,13 @@ export const InspectionDetail = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const { user } = useAuthStore();
+    const accountId = user?.id || '';
     const { effectiveOnline } = useOnlineStatus();
-    const [inspection, setInspection] = useState<Inspection | null>(null);
+    const detailScope = `${accountId}:${id}`;
+    const [loadedDetail, setLoadedDetail] = useState<{ scope: string; data: Inspection } | null>(null);
+    const inspection = loadedDetail?.scope === detailScope ? loadedDetail.data : null;
+    const setInspection = useCallback((data: Inspection) => setLoadedDetail({ scope: detailScope, data }), [detailScope]);
+    const activeLoad = useRef<AbortController | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isUpdating, setIsUpdating] = useState(false);
     const [showPreview, setShowPreview] = useState(false);
@@ -113,43 +122,35 @@ export const InspectionDetail = () => {
             return;
         }
 
+        activeLoad.current?.abort();
+        const controller = new AbortController();
+        activeLoad.current = controller;
         setIsLoading(true);
-
-        if (effectiveOnline) {
-            try {
-                const data = await inspectionService.getInspectionById(id);
-                setInspection(data);
-                await saveCachedInspectionDetail(id, data);
-            } catch (error: unknown) {
-                const cached = await getCachedInspectionDetail(id);
-                if (cached) {
-                    setInspection(cached.data);
-                    toast.success('Mostrando datos guardados offline');
-                } else {
-                    toast.error(getApiErrorMessage(error, 'Error al cargar la inspección'));
-                    navigate('/inspections', { replace: true });
-                }
-            } finally {
-                setIsLoading(false);
-            }
-        } else {
-            try {
-                const cached = await getCachedInspectionDetail(id);
-                if (cached) {
-                    setInspection(cached.data);
-                } else {
-                    toast.error('No hay datos disponibles offline para esta inspección.');
-                }
-            } catch {
-                toast.error('Error al cargar datos locales');
-            } finally {
-                setIsLoading(false);
-            }
+        const cached = await getCachedInspectionDetail(accountId, id).catch(() => undefined);
+        if (controller.signal.aborted) return;
+        if (cached) {
+            setInspection(cached.data);
+            setIsLoading(false);
         }
-    }, [id, navigate, effectiveOnline]);
+        try {
+            if (!effectiveOnline) return;
+            const data = await inspectionService.getInspectionById(id, controller.signal);
+            if (controller.signal.aborted) return;
+            setInspection(data);
+            void saveCachedInspectionDetail(accountId, id, data).catch(() => undefined);
+        } catch (error) {
+            if (controller.signal.aborted || (cached && canUseOfflineSnapshot(error))) return;
+            setLoadedDetail(null);
+            if (isInspectionUnavailable(error)) void forgetExecutionSnapshot(accountId, id).catch(() => undefined);
+            toast.error(getApiErrorMessage(error, 'Error al cargar la inspección'));
+        } finally {
+            if (!controller.signal.aborted) setIsLoading(false);
+        }
+    }, [accountId, id, navigate, effectiveOnline, setInspection]);
 
     useEffect(() => {
-        loadInspection();
+        void loadInspection();
+        return () => { activeLoad.current?.abort(); };
     }, [loadInspection]);
 
     const availableStatusActions = useMemo(() => (inspection ? getAllowedStatusActions(inspection, user || null) : []), [inspection, user]);
@@ -167,9 +168,11 @@ export const InspectionDetail = () => {
         setStatusModal({
             reasonCode: '',
             comment: '',
-            notifyClient: action.defaultNotifyClient ?? false,
+            notifyClient: Boolean(action.defaultNotifyClient && inspection?.clientEmail),
             notifyInspector: action.defaultNotifyInspector ?? false,
-            scheduledDate: action.requiresSchedule ? new Date(inspection.scheduledDate).toISOString().slice(0, 16) : '',
+            scheduledDate: action.requiresSchedule
+                ? new Date(new Date(inspection.scheduledDate).getTime() - 5 * 3600_000).toISOString().slice(0, 16)
+                : '',
         });
     };
 
@@ -180,6 +183,10 @@ export const InspectionDetail = () => {
 
     const handleStatusChange = async () => {
         if (!inspection || !id || !statusAction) return;
+        if (!effectiveOnline) {
+            toast.error('Conéctate para actualizar el estado de la inspección');
+            return;
+        }
 
         if (statusAction.requiresReason && !statusModal.reasonCode) {
             toast.error('Debes seleccionar un motivo');
@@ -199,13 +206,19 @@ export const InspectionDetail = () => {
                 comment: statusModal.comment.trim() || undefined,
                 notifyClient: statusModal.notifyClient,
                 notifyInspector: statusModal.notifyInspector,
-                scheduledDate: statusModal.scheduledDate ? new Date(statusModal.scheduledDate).toISOString() : undefined,
+                scheduledDate: statusModal.scheduledDate ? `${statusModal.scheduledDate}:00-05:00` : undefined,
             }, inspection.status, statusAction.status);
 
-            const updated = await inspectionService.updateStatus(id, payload);
+            const submit = () => inspectionService.updateStatus(id, payload);
+            const updated = payload.status === 'lista_revision' || payload.status === 'finalizada'
+                ? await syncService.afterInspectionSync(accountId, id, submit)
+                : await submit();
+            activeLoad.current?.abort();
             setInspection(updated);
+            setIsLoading(false);
+            void saveCachedInspectionDetail(accountId, id, updated).catch(() => undefined);
             closeStatusModal();
-            toast.success('Estado actualizado correctamente');
+            toast.success(payload.notifyClient ? 'Estado actualizado. Aviso al cliente en preparación.' : 'Estado actualizado correctamente');
         } catch (error: unknown) {
             toast.error(getApiErrorMessage(error, 'No se pudo actualizar el estado'));
         } finally {
@@ -284,12 +297,15 @@ export const InspectionDetail = () => {
                             onClick={() => setShowPreview(true)}
                             className="btn btn-secondary flex items-center gap-2 text-xs"
                         >
-                            <CustomIcon name="file-pdf" size="xs" tone="cream" />
-                            <span>Informe PDF</span>
+                            <CustomIcon name="clipboard-check" size="xs" tone="cream" />
+                            <span>Ver informe</span>
                         </button>
                     )}
                 </div>
             </div>
+
+            {id && inspection.status === 'finalizada' && canDownloadReport && (isMasterAdmin || userRole === 'admin' || userRole === 'arquitecto') &&
+                <ReportDeliveryStatus key={detailScope} inspectionId={id} online={effectiveOnline} />}
 
             {/* Workflow Progress Timeline Stepper */}
             <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-900 sm:p-5">
@@ -585,7 +601,7 @@ export const InspectionDetail = () => {
                             </div>
                             {statusAction.requiresSchedule && (
                                 <div>
-                                    <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">Nueva fecha y hora</label>
+                                    <label className="mb-1.5 block text-xs font-medium text-gray-700 dark:text-gray-300">Nueva fecha y hora (Lima)</label>
                                     <input
                                         type="datetime-local"
                                         value={statusModal.scheduledDate}
@@ -595,15 +611,17 @@ export const InspectionDetail = () => {
                                 </div>
                             )}
                             <div className="flex flex-col gap-2 pt-1 sm:flex-row sm:items-center sm:gap-4">
-                                <label className="flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-300">
-                                    <input
-                                        type="checkbox"
-                                        checked={statusModal.notifyClient}
-                                        onChange={(e) => setStatusModal((prev) => ({ ...prev, notifyClient: e.target.checked }))}
-                                        className="rounded border-gray-300 text-[#17324a]"
-                                    />
-                                    Notificar cliente
-                                </label>
+                                {['finalizada', 'cancelada', 'reprogramada'].includes(statusAction.status) && (
+                                    <label className="flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-300">
+                                        <input
+                                            type="checkbox"
+                                            checked={statusModal.notifyClient}
+                                            onChange={(e) => setStatusModal((prev) => ({ ...prev, notifyClient: e.target.checked }))}
+                                            className="rounded border-gray-300 text-[#17324a]"
+                                        />
+                                        Notificar cliente
+                                    </label>
+                                )}
                                 <label className="flex items-center gap-2 text-xs font-medium text-gray-700 dark:text-gray-300">
                                     <input
                                         type="checkbox"
@@ -626,12 +644,16 @@ export const InspectionDetail = () => {
                 </div>
             )}
 
-            <ReportPreview
-                inspectionId={id || ''}
-                projectName={inspection.projectName}
-                isOpen={showPreview}
-                onClose={() => setShowPreview(false)}
-            />
+            {showPreview && (
+                <Suspense fallback={<p role="status" className="fixed bottom-4 right-4 z-50 rounded-lg bg-white px-4 py-3 text-sm shadow dark:bg-gray-900">Abriendo informe…</p>}>
+                    <ReportPreview
+                        inspectionId={id || ''}
+                        projectName={inspection.projectName}
+                        isOpen
+                        onClose={() => setShowPreview(false)}
+                    />
+                </Suspense>
+            )}
         </div>
     );
 };

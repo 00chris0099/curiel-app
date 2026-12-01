@@ -1,22 +1,28 @@
-import { memo, useMemo, useState, type FormEvent } from 'react';
+import { memo, useMemo, type FormEvent } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
 import { type AreaFormState, emptyAreaForm } from './executionTypes';
-import type { InspectionArea } from '../../types';
+import type { InspectionArea, UpdateInspectionAreaDto } from '../../types';
+import { useFieldDraft } from '../../hooks/useFieldDraft';
+import { areaFields } from '../../utils/offlineEdits';
+import { createLocalId } from '../../utils/offlineDb';
 import type { OfflineSyncItem } from '../../utils/offlineDb';
 
 type ModuleAreasProps = {
+    accountId: string;
+    inspectionId?: string;
     areas: InspectionArea[];
     totalSquareMeters?: number | null;
     busyAction: string | null;
     canEdit: boolean;
     getEntitySyncState: (entityType: OfflineSyncItem['entityType'], entityId: string) => 'pending' | 'failed' | 'synced';
     onCreateDefaultAreas: () => void;
-    onCreateArea: (form: AreaFormState) => void;
-    onUpdateArea?: (areaId: string, form: AreaFormState) => void;
+    onCreateArea: (form: AreaFormState, clientId: string) => Promise<boolean>;
+    onUpdateArea?: (areaId: string, form: AreaFormState, base: NonNullable<UpdateInspectionAreaDto['expected']>, initialM2: string) => Promise<boolean>;
     onDeleteArea: (area: InspectionArea) => void;
 };
 
 export const ModuleAreas = memo(({
+    accountId, inspectionId,
     areas,
     totalSquareMeters,
     busyAction,
@@ -27,10 +33,18 @@ export const ModuleAreas = memo(({
     onUpdateArea,
     onDeleteArea,
 }: ModuleAreasProps) => {
-    const [showForm, setShowForm] = useState(false);
-    const [form, setForm] = useState<AreaFormState>(emptyAreaForm);
-    const [editingId, setEditingId] = useState<string | null>(null);
-    const [editForm, setEditForm] = useState<AreaFormState>(emptyAreaForm);
+    const newDraft = useFieldDraft<{ clientId: string; form: AreaFormState }>(accountId, inspectionId, 'inspection', 'new-area');
+    const editDraft = useFieldDraft<{
+        id: string; initialM2: string; base: NonNullable<UpdateInspectionAreaDto['expected']>; form: AreaFormState;
+    }>(accountId, inspectionId, 'inspection', 'edit-area');
+    const showForm = !!newDraft.value;
+    const form = newDraft.value?.form ?? emptyAreaForm;
+    const editingId = editDraft.value?.id ?? null;
+    const editForm = editDraft.value?.form ?? emptyAreaForm;
+    const setForm = (patch: (form: AreaFormState) => AreaFormState) =>
+        void newDraft.setValue(previous => previous ? { ...previous, form: patch(previous.form) } : null);
+    const setEditForm = (patch: (form: AreaFormState) => AreaFormState) =>
+        void editDraft.setValue(previous => previous ? { ...previous, form: patch(previous.form) } : null);
 
     const otherAreasSum = useMemo(() => {
         return areas
@@ -48,38 +62,38 @@ export const ModuleAreas = memo(({
         [areas],
     );
 
-    const handleSubmit = (e: FormEvent<HTMLFormElement>) => {
+    const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
         e.preventDefault();
-        if (!form.name.trim()) return;
+        const draft = newDraft.value;
+        if (!draft || !form.name.trim() || !await newDraft.flush()) return;
         const isMuros = form.name.trim().toUpperCase() === 'MUROS Y VANOS';
         const finalForm = {
             ...form,
             lengthM: isMuros && !form.lengthM && autoMurosM2 !== null ? autoMurosM2.toString() : form.lengthM,
             widthM: isMuros ? '1' : form.widthM,
         };
-        onCreateArea(finalForm);
-        setForm(emptyAreaForm);
-        setShowForm(false);
+        if (await onCreateArea(finalForm, draft.clientId)) await newDraft.clearIfCurrent(draft);
     };
 
     const handleEditClick = (area: InspectionArea) => {
-        setEditingId(area.id);
-        setEditForm({
+        if (!editDraft.ready || editDraft.value) return;
+        const initialM2 = area.calculatedAreaM2?.toString() || '';
+        void editDraft.setValue({ id: area.id, base: areaFields(area), initialM2, form: {
             name: area.name,
             category: area.category,
-            lengthM: area.calculatedAreaM2?.toString() || '',
+            lengthM: initialM2,
             widthM: '1',
             ceilingHeightM: '',
             status: area.status,
             notes: area.notes || '',
-        });
+        } });
     };
 
-    const handleSaveEdit = (e: FormEvent<HTMLFormElement>) => {
+    const handleSaveEdit = async (e: FormEvent<HTMLFormElement>) => {
         e.preventDefault();
-        if (!editingId || !onUpdateArea) return;
-        onUpdateArea(editingId, { ...editForm, widthM: '1' });
-        setEditingId(null);
+        const draft = editDraft.value;
+        if (!draft || !onUpdateArea || !await editDraft.flush()) return;
+        if (await onUpdateArea(draft.id, draft.form, draft.base, draft.initialM2)) await editDraft.clearIfCurrent(draft);
     };
 
     const getAreaIcon = (name: string) => {
@@ -118,7 +132,8 @@ export const ModuleAreas = memo(({
                     <button
                         type="button"
                         className="btn btn-primary flex items-center justify-center gap-2 text-sm"
-                        onClick={() => setShowForm(!showForm)}
+                        disabled={!newDraft.ready || showForm}
+                        onClick={() => { void newDraft.setValue({ clientId: createLocalId('local-area'), form: emptyAreaForm }); }}
                     >
                         <CustomIcon name="plus" size="xs" tone="white" />
                         {showForm ? 'Cancelar' : 'Agregar'}
@@ -141,7 +156,7 @@ export const ModuleAreas = memo(({
                     </div>
                     <div className="flex gap-2">
                         <button type="submit" className="btn btn-primary text-sm" disabled={busyAction === 'create-area'}>Guardar</button>
-                        <button type="button" className="btn btn-secondary text-sm" onClick={() => { setShowForm(false); setForm(emptyAreaForm); }}>Cancelar</button>
+                        <button type="button" className="btn btn-secondary text-sm" onClick={() => { if (window.confirm('¿Descartar el borrador del área?')) void newDraft.setValue(null); }}>Cancelar</button>
                     </div>
                 </form>
             )}
@@ -161,7 +176,7 @@ export const ModuleAreas = memo(({
                                     <input className="input text-sm" type="number" min="0" step="0.01" placeholder="Metros cuadrados (m²) — opcional" value={editForm.lengthM} onChange={(e) => setEditForm((c) => ({ ...c, lengthM: e.target.value, widthM: '1' }))} />
                                     <div className="flex gap-2">
                                         <button type="submit" className="btn btn-primary text-sm flex-1">Guardar</button>
-                                        <button type="button" className="btn btn-secondary text-sm" onClick={() => setEditingId(null)}>Cancelar</button>
+                                        <button type="button" className="btn btn-secondary text-sm" onClick={() => { if (window.confirm('¿Descartar la edición del área?')) void editDraft.setValue(null); }}>Cancelar</button>
                                     </div>
                                 </form>
                             ) : (

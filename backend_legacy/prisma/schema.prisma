@@ -240,6 +240,7 @@ model Inspection {
   areas         InspectionArea[]
   observations  InspectionObservation[]
   summary       InspectionSummary?
+  finalReport   FinalInspectionReport?
   responses     InspectionResponse[]
 
   // FKs a OTRAS databases (sin @relation)
@@ -253,6 +254,22 @@ model Inspection {
   @@index([status])
   @@index([scheduledDate])
   @@map("inspections")
+}
+
+model FinalInspectionReport {
+  inspectionId String     @id @map("inspection_id") @db.Uuid
+  version      String     @db.VarChar(64)
+  snapshot     Json
+  deliveryTo   String?    @map("delivery_to") @db.VarChar(255)
+  attempts     Int        @default(0)
+  nextAttempt  DateTime   @default(now()) @map("next_attempt") @db.Timestamptz(6)
+  completedAt  DateTime?  @map("completed_at") @db.Timestamptz(6)
+  linkExpires  DateTime?  @map("link_expires") @db.Timestamptz(6)
+  lastFailure  String?    @map("last_failure") @db.VarChar(40)
+  inspection   Inspection @relation(fields: [inspectionId], references: [id], onDelete: Restrict)
+
+  @@index([completedAt, nextAttempt])
+  @@map("final_inspection_reports")
 }
 
 model InspectionStatusHistory {
@@ -278,6 +295,19 @@ model InspectionStatusHistory {
   @@map("inspection_status_histories")
 }
 
+model ClientStatusEmail {
+  id           String   @id @db.Uuid
+  recipient    String   @db.VarChar(255)
+  subject      String   @db.VarChar(255)
+  body         String   @db.Text
+  attempts     Int      @default(0)
+  nextAttempt  DateTime @default(now()) @map("next_attempt") @db.Timestamptz(6)
+  sentAt       DateTime? @map("sent_at") @db.Timestamptz(6)
+
+  @@index([sentAt, nextAttempt])
+  @@map("client_status_emails")
+}
+
 model InspectionArea {
   id               String               @id @default(uuid()) @db.Uuid
   inspectionId     String               @map("inspection_id") @db.Uuid
@@ -290,6 +320,7 @@ model InspectionArea {
   notes            String?              @db.Text
   status           InspectionAreaStatus @default(pendiente)
   sortOrder        Int                  @default(0) @map("sort_order")
+  syncKey          String?              @map("sync_key") @db.VarChar(64)
   createdAt        DateTime             @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt        DateTime             @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -297,6 +328,7 @@ model InspectionArea {
   inspection   Inspection            @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
   observations InspectionObservation[]
 
+  @@unique([inspectionId, syncKey])
   @@index([inspectionId])
   @@index([category])
   @@index([status])
@@ -317,6 +349,7 @@ model InspectionObservation {
   metricUnit     String?           @map("metric_unit") @db.VarChar(255)
   status         ObservationStatus @default(pendiente)
   createdBy      String            @map("created_by") @db.Uuid
+  syncKey        String?           @map("sync_key") @db.VarChar(64)
   createdAt      DateTime          @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt      DateTime          @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -326,6 +359,7 @@ model InspectionObservation {
 
   // createdBy -> curiel_auth.User.id
 
+  @@unique([inspectionId, syncKey])
   @@index([inspectionId])
   @@index([areaId])
   @@index([severity])
@@ -345,6 +379,7 @@ model InspectionSummary {
   mediumObservations   Int          @default(0) @map("medium_observations")
   lightObservations    Int          @default(0) @map("light_observations")
   generalConclusion    String?      @map("general_conclusion") @db.Text
+  metricNotes          String?      @map("metric_notes") @db.Text
   finalRecommendations String?      @map("final_recommendations") @db.Text
   reportStatus         ReportStatus @default(borrador) @map("report_status")
   cachedReportUrl      String?      @map("cached_report_url") @db.Text
@@ -394,6 +429,8 @@ model Photo {
   publicId        String?   @map("public_id") @db.VarChar(255)
   caption         String?   @db.Text
   clientId        String?   @map("client_id") @db.VarChar(64)
+  uploadKey       String?   @map("upload_key") @db.VarChar(64)
+  fingerprint     String?   @db.VarChar(64)
   isMain          Boolean   @default(false) @map("is_main")
   latitude        Decimal?  @db.Decimal(10, 8)
   longitude       Decimal?  @db.Decimal(11, 8)
@@ -415,6 +452,8 @@ model Photo {
   @@index([uploadedById])
   @@index([type])
   @@index([takenAt])
+  @@unique([inspectionId, uploadKey])
+  @@unique([inspectionId, fingerprint])
   @@index([clientId])
   @@map("photos")
 }
@@ -542,6 +581,9 @@ model Notification {
   metadata      Json?     @db.JsonB
   readAt        DateTime? @map("read_at") @db.Timestamptz(6)
   sentAt        DateTime? @map("sent_at") @db.Timestamptz(6)
+  dedupKey      String?   @unique @map("dedup_key") @db.VarChar(64)
+  emailAttempts Int      @default(0) @map("email_attempts")
+  emailNextAttempt DateTime? @map("email_next_attempt") @db.Timestamptz(6)
   createdAt     DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime  @updatedAt @map("updated_at") @db.Timestamptz(6)
 
@@ -552,6 +594,7 @@ model Notification {
   @@index([inspectionId])
   @@index([category])
   @@index([priority])
+  @@index([emailNextAttempt])
   @@map("notifications")
 }
 

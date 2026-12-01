@@ -1,24 +1,29 @@
 const express = require('express');
+const Joi = require('joi');
 const { authenticate } = require('../middlewares/auth');
-const { internalAuth } = require('../middlewares/internalAuth');
 const notificationController = require('../controllers/notificationController');
 const notificationService = require('../services/notificationService');
-const { prisma } = require('../lib/databases');
+const { asyncHandler } = require('../middlewares/errorHandler');
+const validateJoi = require('../middlewares/validateJoi');
 
 const router = express.Router();
 
-router.use(internalAuth);
 router.use(authenticate);
 
-router.get('/', notificationController.getNotifications);
+const pagination = Joi.object({
+    page: Joi.number().integer().min(1).max(100000).default(1),
+    limit: Joi.number().integer().min(1).max(100).default(20),
+});
+
+router.get('/', validateJoi(pagination, 'query'), notificationController.getNotifications);
 router.get('/unread-count', notificationController.getUnreadCount);
 router.put('/read-all', notificationController.markAllAsRead);
-router.put('/:id/read', notificationController.markAsRead);
+router.put('/:id/read', validateJoi(Joi.object({ id: Joi.string().uuid().required() }), 'params'), notificationController.markAsRead);
 
-router.post('/push-token', async (req, res) => {
+router.post('/push-token', asyncHandler(async (req, res) => {
     const { token, platform } = req.body;
 
-    if (!token || !platform) {
+    if (typeof token !== 'string' || !token || token.length > 255 || !platform) {
         return res.status(400).json({
             success: false,
             error: { code: 'MISSING_FIELDS', message: 'token y platform son requeridos' }
@@ -38,94 +43,24 @@ router.post('/push-token', async (req, res) => {
         success: true,
         message: 'Push token registrado exitosamente'
     });
-});
+}));
 
-router.delete('/push-token', async (req, res) => {
+router.delete('/push-token', asyncHandler(async (req, res) => {
     const { token } = req.body;
 
-    if (!token) {
+    if (typeof token !== 'string' || !token || token.length > 255) {
         return res.status(400).json({
             success: false,
             error: { code: 'MISSING_FIELDS', message: 'token es requerido' }
         });
     }
 
-    await notificationService.removePushToken(token);
+    await notificationService.removePushToken(token, req.userId);
 
     res.json({
         success: true,
         message: 'Push token eliminado exitosamente'
     });
-});
-
-router.post('/internal/reminder', async (req, res) => {
-    const { userId, inspectionId } = req.body;
-
-    if (!userId || !inspectionId) {
-        return res.status(400).json({
-            success: false,
-            error: { code: 'MISSING_FIELDS', message: 'userId e inspectionId son requeridos' }
-        });
-    }
-
-    const inspection = await prisma.inspecciones.inspection.findUnique({
-        where: { id: inspectionId }
-    });
-
-    if (!inspection) {
-        return res.status(404).json({
-            success: false,
-            error: { code: 'INSPECTION_NOT_FOUND', message: 'Inspeccion no encontrada' }
-        });
-    }
-
-    const scheduled = new Date(inspection.scheduledDate);
-    const now = new Date();
-    const diffMin = Math.round((scheduled - now) / 60000);
-
-    await notificationService.createForUser(userId, {
-        inspectionId,
-        type: 'inspection_reminder_30min',
-        title: 'Recordatorio de inspeccion',
-        message: `Tu inspeccion del proyecto ${inspection.projectName} comienza en ${diffMin} minutos. Asegurate de estar en el lugar.`,
-        priority: 'high',
-        category: 'inspection',
-        metadata: {
-            scheduledDate: inspection.scheduledDate,
-            minutesRemaining: diffMin
-        }
-    });
-
-    res.json({
-        success: true,
-        message: 'Notificacion de recordatorio creada'
-    });
-});
-
-router.post('/internal/bulk', async (req, res) => {
-    const { userIds, type, title, message, inspectionId, priority, category, metadata } = req.body;
-
-    if (!userIds || !Array.isArray(userIds) || !type || !title || !message) {
-        return res.status(400).json({
-            success: false,
-            error: { code: 'MISSING_FIELDS', message: 'userIds, type, title y message son requeridos' }
-        });
-    }
-
-    await notificationService.createForUsers(userIds, {
-        inspectionId,
-        type,
-        title,
-        message,
-        priority: priority || 'normal',
-        category: category || 'inspection',
-        metadata
-    });
-
-    res.json({
-        success: true,
-        message: `${userIds.length} notificaciones creadas`
-    });
-});
+}));
 
 module.exports = router;

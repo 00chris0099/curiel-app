@@ -249,31 +249,6 @@ class ClientService {
         };
     }
 
-    async autoDeleteClients() {
-        const fifteenDaysAgo = new Date();
-        fifteenDaysAgo.setDate(fifteenDaysAgo.getDate() - 15);
-
-        const clientsToDelete = await prisma.admin.client.findMany({
-            where: {
-                createdAt: { lt: fifteenDaysAgo },
-                isProtected: false
-            }
-        });
-
-        const deleted = [];
-        for (const client of clientsToDelete) {
-            const inspectionCount = await prisma.inspecciones.inspection.count({
-                where: { clientId: client.id }
-            });
-
-            if (inspectionCount === 0) {
-                await prisma.admin.client.delete({ where: { id: client.id } });
-                deleted.push(client.id);
-            }
-        }
-
-        return { deletedCount: deleted.length, deletedIds: deleted };
-    }
 }
 
 module.exports = new ClientService();

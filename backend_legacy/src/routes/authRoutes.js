@@ -1,4 +1,5 @@
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const authController = require('../controllers/authController');
 const { authenticate, authorize } = require('../middlewares/auth');
 const validateJoi = require('../middlewares/validateJoi');
@@ -14,6 +15,13 @@ const {
 } = require('../validators/authValidator');
 
 const router = express.Router();
+const recoveryLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 20,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: { success: false, error: { code: 'RECOVERY_RATE_LIMIT', message: 'Hay demasiados intentos. Espera antes de volver a intentar.' } }
+});
 
 /**
  * @route   POST /api/auth/login
@@ -102,6 +110,7 @@ router.post(
  */
 router.post(
     '/forgot-password',
+    recoveryLimiter,
     validateJoi(forgotPasswordSchema),
     authController.forgotPassword
 );
@@ -113,6 +122,7 @@ router.post(
  */
 router.post(
     '/reset-password',
+    recoveryLimiter,
     validateJoi(resetPasswordSchema),
     authController.resetPassword
 );

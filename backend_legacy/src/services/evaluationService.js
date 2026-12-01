@@ -1,6 +1,8 @@
 const { prisma } = require('../lib/databases');
 const { AppError } = require('../middlewares/errorHandler');
 
+const dateKey = (value) => new Date(value).toISOString().slice(0, 10);
+
 class EvaluationService {
     async calculateKPIs(userId, weekStart, weekEnd) {
         const user = await prisma.auth.user.findUnique({
@@ -16,9 +18,8 @@ class EvaluationService {
         }
 
         const userRole = user.roles[0]?.role.name;
-        const startDate = new Date(weekStart);
-        const endDate = new Date(weekEnd);
-        endDate.setHours(23, 59, 59, 999);
+        const startDate = new Date(`${dateKey(weekStart)}T00:00:00-05:00`);
+        const endDate = new Date(`${dateKey(weekEnd)}T23:59:59.999-05:00`);
 
         if (userRole === 'inspector') {
             const dateFilter = { gte: startDate, lte: endDate };
@@ -144,10 +145,9 @@ class EvaluationService {
         throw new AppError('Rol no soportado para evaluacion', 400, 'UNSUPPORTED_ROLE');
     }
 
-    async generateWeeklyEvaluation(userId, weekStart, weekEnd, supervisorId) {
-        const startDt = new Date(weekStart);
-        const endDt = new Date(weekEnd);
-        endDt.setHours(23, 59, 59, 999);
+    async generateWeeklyEvaluation(userId, weekStart, weekEnd, supervisorId, { notes, actions } = {}) {
+        const startDt = new Date(dateKey(weekStart));
+        const endDt = new Date(dateKey(weekEnd));
 
         const existing = await prisma.alertas.evaluation.findFirst({
             where: {
@@ -170,6 +170,8 @@ class EvaluationService {
                 weekStart: startDt,
                 weekEnd: endDt,
                 ...kpis,
+                notes,
+                actions,
                 status: 'borrador'
             }
         });
@@ -219,8 +221,15 @@ class EvaluationService {
             prisma.alertas.evaluation.count({ where })
         ]);
 
+        const ids = [...new Set(evaluations.map(({ evaluatedUserId }) => evaluatedUserId))];
+        const users = ids.length ? await prisma.auth.user.findMany({
+            where: { id: { in: ids } }, select: { id: true, fullName: true }
+        }) : [];
+        const byId = new Map(users.map((user) => [user.id, user]));
         return {
-            evaluations,
+            evaluations: evaluations.map((evaluation) => ({
+                ...evaluation, evaluatedUser: byId.get(evaluation.evaluatedUserId) || null
+            })),
             pagination: {
                 total,
                 page: parseInt(page),
@@ -243,6 +252,7 @@ class EvaluationService {
     }
 
     async updateEvaluation(id, data) {
+        if (data.status === 'enviada') return this._queueEvaluationEmail(id);
         const evaluation = await prisma.alertas.evaluation.findUnique({
             where: { id }
         });
@@ -259,6 +269,36 @@ class EvaluationService {
         return prisma.alertas.evaluation.update({
             where: { id },
             data: updateFields
+        });
+    }
+
+    async _queueEvaluationEmail(id) {
+        const { createHash } = require('node:crypto');
+        return prisma.alertas.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM evaluations WHERE id = ${id}::uuid FOR UPDATE`;
+            const evaluation = await tx.evaluation.findUnique({ where: { id } });
+            if (!evaluation) throw new AppError('Evaluación no encontrada', 404, 'EVALUATION_NOT_FOUND');
+            if (evaluation.status === 'enviada') return evaluation;
+            if (evaluation.status !== 'confirmada') {
+                throw new AppError('Confirma la evaluación antes de enviarla', 409, 'EVALUATION_NOT_CONFIRMED');
+            }
+            const recipient = await tx.user.findUnique({ where: { id: evaluation.evaluatedUserId }, select: { isActive: true, email: true } });
+            if (!recipient?.isActive || !recipient.email) {
+                throw new AppError('El usuario no tiene un correo activo', 422, 'EVALUATION_RECIPIENT_UNAVAILABLE');
+            }
+            const dedupKey = createHash('sha256').update('evaluation-email:' + id).digest('hex');
+            await tx.notification.upsert({
+                where: { dedupKey }, update: {},
+                create: { dedupKey, userId: evaluation.evaluatedUserId, type: 'evaluation_confirmed',
+                    title: 'Evaluación semanal de CURIEL', message: 'Tu evaluación semanal está confirmada.',
+                    category: 'evaluation', metadata: { evaluationId: id }, emailNextAttempt: new Date()
+                }
+            });
+            await tx.notification.updateMany({
+                where: { dedupKey, emailAttempts: { gte: 8 }, sentAt: null, emailNextAttempt: null },
+                data: { emailAttempts: 0, emailNextAttempt: new Date() }
+            });
+            return evaluation;
         });
     }
 

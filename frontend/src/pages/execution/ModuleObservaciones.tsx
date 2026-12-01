@@ -1,23 +1,27 @@
-import { memo, useState, useRef, type FormEvent } from 'react';
+import { memo, useEffect, useState, useRef, type FormEvent } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
 import { AutoResizeTextarea } from '../../components/AutoResizeTextarea';
 import type { InspectionArea, InspectionObservation } from '../../types';
 import type { InspectionExecutionData } from '../../types';
+import { useFieldDraft } from '../../hooks/useFieldDraft';
+import { photoGalleryAccept } from '../../utils/inspectionPhotoInput';
 
 type ModuleObservacionesProps = {
+    accountId: string;
+    inspectionId?: string;
     areas: InspectionArea[];
     observations: InspectionObservation[];
     photos: InspectionExecutionData['photos'];
     busyAction: string | null;
     canEdit: boolean;
-    onSaveObservation: (form: { areaId: string; title: string; description: string; severity: 'leve'; type: 'otro'; status: 'pendiente' }, editingId?: string) => void;
     onDeleteObservation: (observationId: string) => void;
-    onUploadPhoto: (event: FormEvent<HTMLFormElement>, type: string, caption: string, file: File | null, areaId?: string) => void;
+    onUploadPhoto: (type: 'area', caption: string, file: File, areaId: string) => Promise<boolean>;
     onDeletePhoto: (photoId: string) => void;
     onSetMainPhoto: (photoId: string, isMain: boolean) => void;
 };
 
 export const ModuleObservaciones = memo(({
+    accountId, inspectionId,
     areas,
     observations,
     photos,
@@ -28,9 +32,29 @@ export const ModuleObservaciones = memo(({
     onDeletePhoto,
     onSetMainPhoto,
 }: ModuleObservacionesProps) => {
-    const [selectedAreaId, setSelectedAreaId] = useState<string | null>(null);
-    const [description, setDescription] = useState('');
-    const [file, setFile] = useState<File | null>(null);
+    const draft = useFieldDraft<{ areaId: string; description: string; file: File | null }>(accountId, inspectionId, 'inspection', 'area-capture');
+    const selectedAreaId = draft.value?.areaId;
+    const description = draft.value?.description ?? '';
+    const file = draft.value?.file ?? null;
+    const [preview, setPreview] = useState<{ file: File; url: string } | null>(null);
+    const previewUrl = preview?.file === file ? preview?.url : undefined;
+    useEffect(() => {
+        if (!file) return;
+        let active = true;
+        const url = URL.createObjectURL(file);
+        queueMicrotask(() => { if (active) setPreview({ file, url }); });
+        return () => { active = false; URL.revokeObjectURL(url); };
+    }, [file]);
+    const setSelectedAreaId = (areaId: string | null) => {
+        if (file && !areaId && !window.confirm('¿Descartar la foto que todavía no adjuntaste?')) return;
+        void draft.setValue(areaId ? { areaId, description: '', file: null } : null);
+    };
+    const setDescription = (value: string) => {
+        void draft.setValue(previous => previous ? { ...previous, description: value } : null);
+    };
+    const setFile = (value: File | null) => {
+        void draft.setValue(previous => previous ? { ...previous, file: value } : null);
+    };
     const cameraInputRef = useRef<HTMLInputElement>(null);
     const galleryInputRef = useRef<HTMLInputElement>(null);
 
@@ -38,12 +62,12 @@ export const ModuleObservaciones = memo(({
     const areaObservations = observations.filter((o) => o.areaId === selectedAreaId);
     const areaPhotos = photos.filter((p) => p.areaId === selectedAreaId);
 
-    const handleSubmitPhoto = (e: FormEvent<HTMLFormElement>) => {
+    const handleSubmitPhoto = async (e: FormEvent<HTMLFormElement>) => {
         e.preventDefault();
         if (!selectedAreaId || !file) return;
-        onUploadPhoto(e, 'area', description.trim() || 'Evidencia fotográfica', file, selectedAreaId);
-        setFile(null);
-        setDescription('');
+        const current = draft.value;
+        if (!(await onUploadPhoto('area', description.trim() || 'Evidencia fotográfica', file, selectedAreaId))) return;
+        if (current) await draft.clearIfCurrent(current);
     };
 
     const handleCapture = (source: 'camera' | 'gallery') => {
@@ -56,7 +80,8 @@ export const ModuleObservaciones = memo(({
 
     const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
         const selectedFile = e.target.files?.[0];
-        if (selectedFile) {
+        e.target.value = '';
+        if (selectedFile && (!file || window.confirm('¿Reemplazar la foto del borrador?'))) {
             setFile(selectedFile);
         }
     };
@@ -78,6 +103,7 @@ export const ModuleObservaciones = memo(({
                             <button
                                 key={area.id}
                                 type="button"
+                                disabled={!draft.ready}
                                 onClick={() => setSelectedAreaId(area.id)}
                                 className="flex w-full items-center gap-3 rounded-2xl border border-gray-200 px-3 py-3 text-left transition-colors hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800/80"
                             >
@@ -99,7 +125,7 @@ export const ModuleObservaciones = memo(({
         <div className="space-y-4">
             <button
                 type="button"
-                onClick={() => { setSelectedAreaId(null); setDescription(''); setFile(null); }}
+                onClick={() => setSelectedAreaId(null)}
                 className="flex items-center gap-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400"
             >
                 <CustomIcon name="arrow-left" size="xs" tone="blue" />
@@ -140,7 +166,7 @@ export const ModuleObservaciones = memo(({
                     <input
                         ref={galleryInputRef}
                         type="file"
-                        accept="image/*"
+                        accept={photoGalleryAccept}
                         className="hidden"
                         onChange={handleFileChange}
                     />
@@ -149,7 +175,7 @@ export const ModuleObservaciones = memo(({
 
             {file && (
                 <form onSubmit={handleSubmitPhoto} className="space-y-3 rounded-2xl border border-dashed border-primary-300 bg-primary-50/50 p-3 dark:border-primary-700 dark:bg-primary-900/10">
-                    <img src={URL.createObjectURL(file)} alt="Preview" className="h-32 w-full rounded-xl object-cover sm:h-40" />
+                    <img src={previewUrl || undefined} alt="Preview" className="h-32 w-full rounded-xl object-cover sm:h-40" />
                     <AutoResizeTextarea
                         minHeightClass="!min-h-[220px] sm:!min-h-[260px]"
                         placeholder="Descripción de la observación (opcional)"
@@ -160,7 +186,7 @@ export const ModuleObservaciones = memo(({
                         <button type="submit" className="btn btn-primary text-sm flex-1" disabled={!file || busyAction === 'photo-area'}>
                             {busyAction === 'photo-area' ? 'Guardando...' : 'Guardar'}
                         </button>
-                        <button type="button" onClick={() => { setFile(null); setDescription(''); }} className="btn btn-secondary text-sm" disabled={busyAction === 'photo-area'}>
+                        <button type="button" onClick={() => { if (window.confirm('¿Descartar la foto del borrador?')) setFile(null); }} className="btn btn-secondary text-sm" disabled={busyAction === 'photo-area'}>
                             Cancelar
                         </button>
                     </div>
@@ -171,7 +197,7 @@ export const ModuleObservaciones = memo(({
                 <div className="grid grid-cols-2 gap-2">
                     {areaPhotos.map((photo) => (
                         <div key={photo.id} className="relative overflow-hidden rounded-xl border border-gray-200 dark:border-gray-700">
-                            <img src={photo.url} alt={photo.caption || ''} className="h-24 w-full object-cover" />
+                            <img src={photo.url || undefined} alt={photo.caption || ''} className="h-24 w-full object-cover" />
                             {photo.isMain && (
                                 <span className="absolute left-1.5 top-1.5 rounded-full bg-amber-400 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-950 shadow">
                                     Principal

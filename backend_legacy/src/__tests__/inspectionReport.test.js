@@ -1,0 +1,292 @@
+const { inflateRawSync } = require('zlib');
+const fs = require('fs/promises');
+const { tmpdir } = require('os');
+const path = require('path');
+const reportService = require('../services/inspectionReportService');
+const reportQueue = require('../services/reportJobQueue');
+const reportFileCache = require('../services/reportFileCache');
+const config = require('../config');
+const { buildInspectionReportHtml, buildReportModel } = require('../pdf/inspectionReportTemplate');
+const { CORPORATE_LAYOUT_ID } = require('../pdf/historical/inspectionReportLayoutA4');
+const { HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID } = require('../pdf/inspectionReportTemplateHtml');
+const { loadReportMedia, previewImageUrl } = require('../pdf/reportMedia');
+const { buildInspectionReportDocx } = require('../pdf/inspectionReportDocx');
+const { sampleReport } = require('./fixtures/inspectionReport');
+const { versionReport } = reportService;
+const { ReportJobQueue } = reportQueue;
+
+// Lee el directorio del ZIP generado para validar el OOXML, no solo su firma PK.
+function docxParts(zip) {
+    const result = new Map();
+    const end = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+    const count = zip.readUInt16LE(end + 10);
+    let offset = zip.readUInt32LE(end + 16);
+    for (let index = 0; index < count; index++) {
+        const compression = zip.readUInt16LE(offset + 10);
+        const size = zip.readUInt32LE(offset + 20);
+        const filenameLength = zip.readUInt16LE(offset + 28);
+        const entry = zip.readUInt32LE(offset + 42);
+        const name = zip.toString('utf8', offset + 46, offset + 46 + filenameLength);
+        const body = entry + 30 + zip.readUInt16LE(entry + 26) + zip.readUInt16LE(entry + 28);
+        const data = zip.subarray(body, body + size);
+        result.set(name, compression === 8 ? inflateRawSync(data) : data);
+        offset += 46 + filenameLength + zip.readUInt16LE(offset + 30) + zip.readUInt16LE(offset + 32);
+    }
+    return result;
+}
+
+test('una nota de foto, un dato o cualquiera de las firmas invalida la versión', async () => {
+    const report = await sampleReport();
+    const version = versionReport(report);
+    expect(versionReport({ ...report })).toBe(version);
+    const changes = [
+        { photos: [{ ...report.photos[0], caption: 'Otra nota' }, ...report.photos.slice(1)] },
+        { inspection: { ...report.inspection, address: 'Nueva dirección' } },
+        { summary: { ...report.summary, metricNotes: 'Otra medición' } },
+        { adminSignature: { url: null } },
+        { inspectorSignature: { signatureUrl: null } },
+    ];
+    for (const fields of changes) expect(versionReport({ ...report, ...fields })).not.toBe(version);
+});
+
+test('la cola difiere el trabajo, deduplica formato y versión y limita la concurrencia', async () => {
+    const queue = new ReportJobQueue({ concurrency: 1 });
+    const fake = jest.fn(async () => 'archivo existente');
+    let finish;
+    const long = jest.fn(() => new Promise((resolve) => { finish = resolve; }));
+    const first = queue.enqueue('test', 'v1', 'pdf', long);
+    expect(first.status).toBe('pending');
+    expect(long).not.toHaveBeenCalled();
+    expect(queue.enqueue('test', 'v1', 'pdf', long)).toBe(first);
+    const newVersion = queue.enqueue('test', 'v2', 'pdf', fake);
+    const word = queue.enqueue('test', 'v1', 'docx', fake);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(first.status).toBe('processing');
+    expect(newVersion.status).toBe('pending');
+    expect(word.status).toBe('pending');
+    expect(fake).not.toHaveBeenCalled();
+    finish('archivo previo');
+    await Promise.all([first.done, newVersion.done, word.done]);
+    expect(queue.enqueue('test', 'v1', 'pdf', long)).toBe(first);
+    expect(long).toHaveBeenCalledTimes(1);
+    expect(fake).toHaveBeenCalledTimes(2);
+});
+
+test('un trabajo fallido no se relanza por cada consulta y se puede reintentar', async () => {
+    const queue = new ReportJobQueue();
+    const fail = jest.fn(async () => { throw new Error('detalle interno'); });
+    const job = queue.enqueue('test', 'v1', 'pdf', fail);
+    await job.done;
+    expect(job.status).toBe('failed');
+    expect(job.error).not.toContain('detalle interno');
+    expect(queue.enqueue('test', 'v1', 'pdf', fail)).toBe(job);
+    job.completedAt = new Date(Date.now() - 4000).toISOString();
+    const retry = queue.enqueue('test', 'v1', 'pdf', async () => 'archivo', { retry: true });
+    await retry.done;
+    expect(retry).toMatchObject({ status: 'completed', retries: 1 });
+    expect(fail).toHaveBeenCalledTimes(1);
+});
+
+test('separa un borrador en curso de su archivo definitivo con la misma versión', async () => {
+    const queue = new ReportJobQueue({ concurrency: 2 });
+    let finish;
+    const draft = queue.enqueue('test', 'v1', 'pdf', () => new Promise(resolve => { finish = resolve; }));
+    await new Promise(resolve => setImmediate(resolve));
+    const archive = queue.enqueue('test', 'v1', 'pdf', async () => 'archivo definitivo', { archived: true });
+    try {
+        expect(queue.getStatus('test', 'v1', 'pdf')).toBe(draft);
+        expect(queue.getStatus('test', 'v1', 'pdf', true)).toBe(archive);
+        expect(queue.enqueue('test', 'v1', 'pdf', jest.fn(), { archived: true })).toBe(archive);
+        await archive.done;
+        expect(archive.result).toBe('archivo definitivo');
+        expect(draft.status).toBe('processing');
+    } finally {
+        finish('borrador');
+        await draft.done;
+    }
+});
+
+test('reutiliza un borrador de la misma versión sin modificar el PDF ya archivado', async () => {
+    const report = { ...await sampleReport(), layoutVersion: HTML_LAYOUT_ID };
+    const version = versionReport(report);
+    const { id } = report.inspection;
+    const previous = config.pdf.storagePath;
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'curiel-final-publication-'));
+    config.pdf.storagePath = dir;
+    const render = jest.spyOn(reportService, '_renderPdf');
+    let draft;
+    let final;
+    try {
+        const content = Buffer.from('%PDF-1.7\nVista generada');
+        draft = await reportFileCache.save(id, version, 'pdf', content);
+        const job = await reportService.queueExport({ version, report, archived: true }, 'pdf').done;
+        expect(job.status).toBe('completed');
+        expect(render).not.toHaveBeenCalled();
+        final = job.result.path;
+        expect(path.dirname(final)).toBe(path.join(dir, 'final'));
+        expect(await fs.readFile(final)).toEqual(content);
+        const second = await reportFileCache.save(id, version, 'pdf', Buffer.from('Otra copia'), true);
+        expect(second).toBe(final);
+        expect(await fs.readFile(final)).toEqual(content);
+    } finally {
+        render.mockRestore();
+        reportQueue.forgetCompleted(id, version, 'pdf', true);
+        config.pdf.storagePath = previous;
+        if (draft) await fs.unlink(draft);
+        if (final) await fs.unlink(final);
+        await fs.rmdir(path.join(dir, 'final')).catch(() => undefined);
+        await fs.rmdir(dir);
+    }
+});
+
+test('HTML, PDF y Word seleccionan evidencia sin duplicados y Word incrusta texto, tablas y firmas', async () => {
+    const report = await sampleReport();
+    const model = buildReportModel(report);
+    const preview = buildInspectionReportHtml(report, { preview: true });
+    expect(model.sections[0].observations[0].photos).toHaveLength(1);
+    expect(model.allRecommendations).toHaveLength(1);
+    expect(preview).toContain('loading="lazy"');
+    expect(preview).toContain('Revisión de acabados 1');
+    expect(preview).toContain('0.00 mm');
+    const logo = previewImageUrl(model.logoSrc, 300);
+    expect(logo).toBeTruthy();
+    expect(preview.split(logo)).toHaveLength(2);
+    const media = await loadReportMedia(report, model);
+    expect(media.size).toBe(8);
+    expect(media.get(report.photos[4].url).type).toBe('jpg'); // WebP se convierte antes de incrustar.
+    const pdfHtml = buildInspectionReportHtml(report, { media });
+    expect(pdfHtml).not.toContain('loading="lazy"');
+    expect(pdfHtml).not.toContain('data:image/webp');
+    const parts = docxParts(await buildInspectionReportDocx(report, media));
+    const xml = parts.get('word/document.xml').toString('utf8');
+    expect(xml.match(/<w:tbl>/g)).toHaveLength(2);
+    expect(xml.match(/<w:drawing>/g)).toHaveLength(8);
+    expect(xml).toContain('Medida entre caras terminadas.');
+    expect(xml).toContain('Evidencia 5 del inmueble');
+    expect(xml).not.toContain('Evidencia 6 del inmueble');
+    expect(xml).toContain('Firma del inspector');
+    expect(xml).toContain('Firma del administrador');
+    expect(xml).toContain('0.00 mm');
+    expect(xml).not.toContain('altChunk');
+});
+
+test('deduplica dentro de una asociación sin perder fotos de otras observaciones y calcula el porcentaje medido', async () => {
+    const report = await sampleReport();
+    report.metadata = {};
+    const otherArea = { id: 'muros', name: 'Muros y vanos', calculatedAreaM2: 9.3 };
+    report.areas.push(otherArea);
+    report.photos.push({ ...report.photos[4], id: 'otra-asociacion', observationId: 'obs-1' });
+    const model = buildReportModel(report);
+    const observations = model.sections.flatMap(section => section.observations);
+    expect(observations.find(observation => observation.id === 'obs-0').photos).toHaveLength(1);
+    expect(observations.find(observation => observation.id === 'obs-1').photos).toHaveLength(1);
+    expect(model.complianceText).toContain('18.6%');
+});
+
+test('el HTML adjunto adaptado conserva el orden A4, las leyendas y ambos firmantes', async () => {
+    const report = await sampleReport();
+    report.inspection.projectName = 'Los Cedros <Etapa II>';
+    const media = await loadReportMedia(report, buildReportModel(report));
+    const sections = ['cover', 'metric', 'hero', 'gallery', 'closing', 'signatures'];
+    for (const html of [buildInspectionReportHtml(report, { preview: true }), buildInspectionReportHtml(report, { media })]) {
+        expect(html).toContain(`data-report-layout="${HTML_LAYOUT_ID}"`);
+        expect(html).toMatch(/@page\s*\{\s*size\s*:\s*A4\s*;/);
+        const positions = sections.map(section => html.indexOf(`class="page ${section}"`));
+        expect(positions.every(position => position >= 0)).toBe(true);
+        expect(positions).toEqual([...positions].sort((a, b) => a - b));
+        expect(html).toContain('Los Cedros &lt;Etapa II&gt;');
+        expect(html.match(/<figcaption class="image-note">Evidencia 3 del inmueble<\/figcaption>/g)).toHaveLength(1);
+        expect(html).toContain('Firma del inspector');
+        expect(html).toContain('Firma del administrador');
+        expect(html).not.toContain('object-fit:cover');
+        expect(html).not.toContain('overflow:hidden');
+    }
+});
+
+test('los informes aprobados antes del cambio conservan su maqueta anterior', async () => {
+    const preexisting = await sampleReport();
+    expect(buildInspectionReportHtml(preexisting, { preview: true, archived: true })).not.toContain('data-report-layout');
+    const current = { ...preexisting, layoutVersion: CORPORATE_LAYOUT_ID };
+    expect(buildInspectionReportHtml(current, { preview: true, archived: true })).toContain(`data-report-layout="${CORPORATE_LAYOUT_ID}"`);
+    expect(buildInspectionReportHtml(current, { preview: true })).toContain(`data-report-layout="${HTML_LAYOUT_ID}"`);
+    expect(buildInspectionReportHtml({ ...current, layoutVersion: HTML_LAYOUT_ID }, { preview: true, archived: true }))
+        .toContain(`data-report-layout="${HTML_LAYOUT_ID}"`);
+});
+
+test('los informes DEPAINSPECT llevan su logo y colores sin sustituir las versiones anteriores', async () => {
+    const existing = await sampleReport();
+    const historicalLogo = buildReportModel(existing).logoSrc;
+    const report = { ...existing, logoUrl: historicalLogo, layoutVersion: DEPAINSPECT_LAYOUT_ID };
+    const model = buildReportModel(report);
+    const asset = await fs.readFile(path.join(__dirname, '../pdf/logo-depainspect-v1.png'));
+    expect(model.logoSrc).toBe('data:image/png;base64,' + asset.toString('base64'));
+    expect(model.logoSrc).not.toBe(historicalLogo);
+    const preview = buildInspectionReportHtml(report, { preview: true });
+    expect(preview).toContain('data-report-layout="plantilla-informe-3x2" data-report-brand="depainspect"');
+    expect(preview).toContain('role="img" aria-label="DEPAINSPECT"');
+    expect(preview).toContain('--dark:#0a3062; --gold:#f2bf51');
+    expect(preview).not.toContain('info@tudepacheck.com');
+    expect(buildInspectionReportHtml({ ...existing, layoutVersion: HTML_LAYOUT_ID }, { archived: true }))
+        .toContain('info@tudepacheck.com');
+
+    const media = await loadReportMedia(report, model);
+    expect(media.has(model.logoSrc)).toBe(true);
+    const parts = docxParts(await buildInspectionReportDocx(report, media));
+    expect(parts.get('word/document.xml').toString('utf8')).toContain('DEPAINSPECT');
+    expect(parts.get('word/document.xml').toString('utf8')).toContain('F2BF51');
+    expect(parts.get('word/footer1.xml').toString('utf8')).toContain('DEPAINSPECT');
+    media.delete(model.logoSrc);
+    expect(buildInspectionReportHtml(report, { media })).toContain('<strong class="brand-text">DEPAINSPECT</strong>');
+});
+
+test('usa seis fotos por hoja, conserva el texto largo y promueve la foto principal de un hallazgo', async () => {
+    const report = await sampleReport(8);
+    const photos = report.observations.map((obs, index) => ({
+        id: 'foto-prueba-' + index, observationId: obs.id, url: report.photos[4].url, isMain: index === 0,
+    }));
+    report.photos = [...report.photos.slice(0, 2), ...photos];
+    report.observations[1].description = 'Texto muy largo. '.repeat(28) + 'FINAL DEL HALLAZGO';
+    const html = buildInspectionReportHtml(report, { preview: true });
+    const parts = html.split('<section').filter(part => part.includes('class="page gallery"'));
+    expect(parts.map(part => (part.match(/class="ob"/g) || []).length)).toEqual([6, 1]);
+    expect(html.match(/alt="Foto principal del área"/g)).toHaveLength(1);
+    expect(html).toContain('ver foto principal del ambiente');
+    expect(html).toContain('FINAL DEL HALLAZGO');
+    expect(parts[0]).not.toContain('FINAL DEL HALLAZGO');
+    expect(html).not.toContain('<script');
+});
+
+test('la vista previa sigue disponible aunque un origen de imagen no sea válido', async () => {
+    const report = await sampleReport();
+    report.photos[0].url = 'http://localhost/imagen.png';
+    expect(previewImageUrl(report.photos[0].url, 800)).toBe('');
+    expect(buildInspectionReportHtml(report, { preview: true })).toContain('Imagen no disponible: Foto del edificio');
+    await expect(loadReportMedia(report, buildReportModel(report))).rejects.toMatchObject({ code: 'REPORT_MEDIA_UNAVAILABLE' });
+});
+
+test('la exportación se guarda por versión y vuelve a usar el archivo si se pierde la cola', async () => {
+    const report = await sampleReport();
+    const snapshot = { report, version: versionReport(report) };
+    const { id } = report.inspection;
+    const previous = config.pdf.storagePath;
+    const directory = await fs.mkdtemp(path.join(tmpdir(), 'curiel-report-test-'));
+    config.pdf.storagePath = directory;
+    try {
+        const job = reportService.queueExport(snapshot, 'docx');
+        expect(reportService.queueExport(snapshot, 'docx')).toBe(job);
+        const ready = await job.done;
+        expect(ready.status).toBe('completed');
+        const { path: file } = ready.result;
+        const before = await fs.stat(file);
+        expect(docxParts(await fs.readFile(file)).has('word/document.xml')).toBe(true);
+        reportQueue.forgetCompleted(id, snapshot.version, 'docx');
+        const cached = await reportService.queueExport(snapshot, 'docx').done;
+        expect(cached.result.path).toBe(file);
+        expect((await fs.stat(file)).mtimeMs).toBe(before.mtimeMs);
+    } finally {
+        reportQueue.forgetCompleted(id, snapshot.version, 'docx');
+        config.pdf.storagePath = previous;
+        for (const file of await fs.readdir(directory)) await fs.unlink(path.join(directory, file));
+        await fs.rmdir(directory);
+    }
+});

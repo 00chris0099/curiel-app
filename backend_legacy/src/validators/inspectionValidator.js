@@ -4,6 +4,16 @@ const Joi = require('joi');
  * Validadores para módulo de inspecciones
  */
 
+const listInspectionsSchema = Joi.object({
+    status: Joi.string().valid('pendiente', 'en_proceso', 'lista_revision', 'finalizada', 'cancelada', 'reprogramada'),
+    inspectorId: Joi.string().uuid(),
+    startDate: Joi.date().iso(),
+    endDate: Joi.when('startDate', { is: Joi.exist(), then: Joi.date().iso().min(Joi.ref('startDate')), otherwise: Joi.date().iso() }),
+    search: Joi.string().trim().max(120).allow(''),
+    page: Joi.number().integer().min(1).max(100000).default(1),
+    limit: Joi.number().integer().min(1).max(100).default(10)
+});
+
 const createInspectionSchema = Joi.object({
     projectName: Joi.string().min(3).required().messages({
         'string.min': 'El nombre del proyecto debe tener al menos 3 caracteres',
@@ -93,7 +103,7 @@ const updateStatusSchema = Joi.object({
     reasonCode: Joi.string().valid(...validReasonCodes).optional().allow('', null).messages({
         'any.only': 'El código de motivo no es válido'
     }),
-    reasonLabel: Joi.string().optional().allow('', null),
+    reasonLabel: Joi.string().trim().max(255).optional().allow('', null),
     comment: Joi.string().optional().allow('', null),
     notifyClient: Joi.boolean().optional(),
     notifyInspector: Joi.boolean().optional(),
@@ -103,6 +113,7 @@ const updateStatusSchema = Joi.object({
 });
 
 module.exports = {
+    listInspectionsSchema,
     createInspectionSchema,
     updateInspectionSchema,
     updateStatusSchema

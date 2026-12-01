@@ -9,7 +9,7 @@ interface ConnectionStatusProps {
 }
 
 const ConnectionStatus = ({ pendingCount, onSyncNow, isSyncing }: ConnectionStatusProps) => {
-    const { manualOnlineEnabled, toggleManualOnline } = useOnlineStatus();
+    const { manualOnlineEnabled, toggleManualOnline, effectiveOnline } = useOnlineStatus();
 
     return (
         <div className="flex items-center gap-2">
@@ -31,11 +31,11 @@ const ConnectionStatus = ({ pendingCount, onSyncNow, isSyncing }: ConnectionStat
                     }`}
                 />
             </button>
-            {pendingCount && pendingCount > 0 && onSyncNow && (
+            {(pendingCount ?? 0) > 0 && onSyncNow && (
                 <button
                     type="button"
                     onClick={onSyncNow}
-                    disabled={isSyncing}
+                    disabled={isSyncing || !effectiveOnline}
                     className="flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-1 text-[10px] font-semibold text-amber-700 transition-colors hover:bg-amber-200 disabled:opacity-50 dark:bg-amber-900/30 dark:text-amber-300 dark:hover:bg-amber-900/50"
                 >
                     {isSyncing ? (
@@ -48,7 +48,7 @@ const ConnectionStatus = ({ pendingCount, onSyncNow, isSyncing }: ConnectionStat
                             <path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16" />
                         </svg>
                     )}
-                    Sync
+                    Sincronizar
                 </button>
             )}
         </div>

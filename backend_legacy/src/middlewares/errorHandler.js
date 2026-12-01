@@ -11,12 +11,15 @@ const { captureException } = require('../utils/sentry');
  * Error handler principal
  */
 const errorHandler = (err, req, res, next) => {
+    const url = req.originalUrl || req.url || '';
+    const pathname = url.split('?')[0];
+    const loggedUrl = /\/(?:auth\/google|public\/final-report)(?:\/|$)/i.test(pathname) ? pathname : url;
     logger.error('Error en solicitud', {
         message: err.message,
         stack: err.stack,
         statusCode: err.statusCode,
         method: req.method,
-        url: req.originalUrl,
+        url: loggedUrl,
         ip: req.ip,
         userId: req.userId
     });
@@ -24,7 +27,7 @@ const errorHandler = (err, req, res, next) => {
     if (!err.isOperational) {
         captureException(err, {
             method: req.method,
-            url: req.originalUrl,
+            url: loggedUrl,
             userId: req.userId,
             statusCode: err.statusCode
         });

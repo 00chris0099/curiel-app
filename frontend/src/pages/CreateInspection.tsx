@@ -6,6 +6,7 @@ import { CustomIcon } from '../components/CustomIcon';
 import inspectionService from '../services/inspection.service';
 import userService from '../services/user.service';
 import clientService from '../services/client.service';
+import { useAuthStore } from '../store/authStore';
 import type {
     Client,
     ClientDocumentType,
@@ -38,9 +39,10 @@ import { BinarySelect } from './createInspection/BinarySelect';
 
 export const CreateInspection = () => {
     const navigate = useNavigate();
+    const canLinkClient = useAuthStore((state) => state.user?.isMasterAdmin || state.user?.role === 'admin');
     const [isLoading, setIsLoading] = useState(false);
     const [currentStep, setCurrentStep] = useState(0);
-    const [inspectors, setInspectors] = useState<User[]>([]);
+    const [inspectors, setInspectors] = useState<Array<Pick<User, 'id' | 'fullName'>>>([]);
     const [formData, setFormData] = useState<DepartmentInspectionFormState>(initialFormState);
 
     const [selectedClientId, setSelectedClientId] = useState<string | null>(null);
@@ -50,6 +52,7 @@ export const CreateInspection = () => {
     const [showClientDropdown, setShowClientDropdown] = useState(false);
     const [showQuickCreate, setShowQuickCreate] = useState(false);
     const clientSearchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const clientSearchRequest = useRef<AbortController | null>(null);
 
     const [quickCreateForm, setQuickCreateForm] = useState({
         documentType: 'dni' as ClientDocumentType,
@@ -75,21 +78,32 @@ export const CreateInspection = () => {
         loadInspectors();
     }, [loadInspectors]);
 
+    useEffect(() => () => {
+        if (clientSearchTimerRef.current) clearTimeout(clientSearchTimerRef.current);
+        clientSearchRequest.current?.abort();
+    }, []);
+
     const searchClients = useCallback(async (query: string) => {
         if (query.trim().length < 2) {
             setClientSearchResults([]);
             setShowClientDropdown(false);
             return;
         }
+        const request = new AbortController();
+        clientSearchRequest.current = request;
         setIsSearchingClients(true);
         try {
-            const response = await clientService.search(query);
+            const response = await clientService.search(query.trim(), request.signal);
+            if (request.signal.aborted) return;
             setClientSearchResults(response.data?.clients || []);
             setShowClientDropdown(true);
         } catch {
-            setClientSearchResults([]);
+            if (!request.signal.aborted) setClientSearchResults([]);
         } finally {
-            setIsSearchingClients(false);
+            if (clientSearchRequest.current === request) {
+                clientSearchRequest.current = null;
+                setIsSearchingClients(false);
+            }
         }
     }, []);
 
@@ -97,6 +111,9 @@ export const CreateInspection = () => {
         const value = event.target.value;
         setClientSearchQuery(value);
         setSelectedClientId(null);
+        clientSearchRequest.current?.abort();
+        setClientSearchResults([]);
+        setShowClientDropdown(false);
         if (clientSearchTimerRef.current) clearTimeout(clientSearchTimerRef.current);
         clientSearchTimerRef.current = setTimeout(() => searchClients(value), 300);
     };
@@ -116,6 +133,8 @@ export const CreateInspection = () => {
     };
 
     const handleClearClient = () => {
+        if (clientSearchTimerRef.current) clearTimeout(clientSearchTimerRef.current);
+        clientSearchRequest.current?.abort();
         setSelectedClientId(null);
         setClientSearchQuery('');
         setClientSearchResults([]);
@@ -265,7 +284,7 @@ export const CreateInspection = () => {
                 city: 'Lima',
                 state: formData.district,
                 inspectionType: SERVICE_TYPE_TO_BACKEND_TYPE[formData.serviceType],
-                scheduledDate: `${formData.scheduledDate}T${formData.scheduledTime}`,
+                scheduledDate: `${formData.scheduledDate}T${formData.scheduledTime}:00-05:00`,
                 inspectorId: formData.inspectorId,
                 notes: buildDepartmentInspectionNotes(metadata),
                 ...(selectedClientId ? { clientId: selectedClientId } : {}),
@@ -328,6 +347,8 @@ export const CreateInspection = () => {
             <div className="flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
                 <div className="flex items-start gap-3 sm:gap-4">
                     <button
+                        type="button"
+                        aria-label="Volver a inspecciones"
                         onClick={() => navigate('/inspections')}
                         className="min-h-11 shrink-0 rounded-xl border border-gray-200 bg-white p-2 transition-colors hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:border-gray-700 dark:hover:bg-gray-800"
                     >
@@ -451,7 +472,10 @@ export const CreateInspection = () => {
                                     </div>
 
                                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                                        <div className="md:col-span-2 relative">
+                                        <div className="md:col-span-2 relative" hidden={!canLinkClient}
+                                            onBlur={(event) => {
+                                                if (!event.currentTarget.contains(event.relatedTarget)) setShowClientDropdown(false);
+                                            }}>
                                             <label htmlFor="clientSearch" className="mb-2 block text-sm font-medium">
                                                 Buscar cliente <span className="text-red-500">*</span>
                                             </label>
@@ -463,7 +487,6 @@ export const CreateInspection = () => {
                                                         value={clientSearchQuery}
                                                         onChange={handleClientSearchChange}
                                                         onFocus={() => clientSearchResults.length > 0 && setShowClientDropdown(true)}
-                                                        onBlur={() => setTimeout(() => setShowClientDropdown(false), 200)}
                                                         className="input pr-10"
                                                         placeholder="Buscar por nombre, documento o correo..."
                                                     />
@@ -498,7 +521,7 @@ export const CreateInspection = () => {
                                                             <button
                                                                 key={client.id}
                                                                 type="button"
-                                                                onMouseDown={() => handleSelectClient(client)}
+                                                                onClick={() => handleSelectClient(client)}
                                                                 className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-gray-50 dark:hover:bg-gray-700"
                                                             >
                                                                 <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-primary-100 text-xs font-semibold text-primary-700 dark:bg-primary-900/30 dark:text-primary-300">
@@ -521,7 +544,7 @@ export const CreateInspection = () => {
                                             )}
                                         </div>
 
-                                        {showQuickCreate && (
+                                        {canLinkClient && showQuickCreate && (
                                             <div className="md:col-span-2 rounded-xl border border-dashed border-gray-300 bg-gray-50 p-4 dark:border-gray-600 dark:bg-gray-800/50">
                                                 <p className="mb-3 text-sm font-medium text-gray-700 dark:text-gray-300">Crear cliente rápido</p>
                                                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -941,7 +964,7 @@ export const CreateInspection = () => {
                                                 <option value="">Selecciona un inspector</option>
                                                 {inspectors.map((inspector) => (
                                                     <option key={inspector.id} value={inspector.id}>
-                                                        {inspector.fullName} ({inspector.email})
+                                                        {inspector.fullName}
                                                     </option>
                                                 ))}
                                             </select>

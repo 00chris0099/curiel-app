@@ -1,24 +1,25 @@
-import { memo, useState, useEffect, useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
 import { AutoResizeTextarea } from '../../components/AutoResizeTextarea';
-import type { InspectionArea, InspectionObservation } from '../../types';
+import type { InspectionArea } from '../../types';
 
 type ModuleObsMetricaProps = {
     areas: InspectionArea[];
-    observations: InspectionObservation[];
+    metricNotes: string;
+    hasUnsavedChanges: boolean;
     canEdit: boolean;
-    onSaveMetric: (text: string) => void;
+    onChange: (text: string) => void;
+    onSaveMetric: () => void;
 };
 
 export const ModuleObsMetrica = memo(({
     areas,
-    observations,
+    metricNotes,
+    hasUnsavedChanges,
     canEdit,
+    onChange,
     onSaveMetric,
 }: ModuleObsMetricaProps) => {
-    const metricObs = observations.find((o) => o.areaId === 'metrico');
-    const [text, setText] = useState(metricObs?.description || '');
-    const [isSaving, setIsSaving] = useState(false);
 
     const murosYVanosPercentage = useMemo(() => {
         const murosArea = areas.find((a) => a.name.toLowerCase() === 'muros y vanos');
@@ -40,26 +41,6 @@ export const ModuleObsMetrica = memo(({
         }
     }, [murosYVanosPercentage]);
 
-    useEffect(() => {
-        if (metricObs?.description) {
-            setText(metricObs.description);
-        } else if (formalText) {
-            setText(formalText);
-        }
-    }, [metricObs?.description, formalText]);
-
-    useEffect(() => {
-        if (!text || text === (metricObs?.description || formalText)) return;
-
-        const timer = setTimeout(() => {
-            setIsSaving(true);
-            onSaveMetric(text);
-            setTimeout(() => setIsSaving(false), 1000);
-        }, 2000);
-
-        return () => clearTimeout(timer);
-    }, [text]);
-
     return (
         <div className="space-y-3">
             {murosYVanosPercentage !== null && (
@@ -77,18 +58,18 @@ export const ModuleObsMetrica = memo(({
                 <p className="text-sm text-gray-600 dark:text-gray-400">
                     Observaciones métricas para el informe.
                 </p>
-                {isSaving && (
-                    <span className="flex items-center gap-1 text-xs text-gray-500">
-                        <CustomIcon name="sync" size="xs" tone="cream" spin /> Guardando...
-                    </span>
-                )}
             </div>
             <AutoResizeTextarea
-                value={text}
-                onChange={setText}
-                placeholder="Escribe las observaciones métricas aquí..."
+                value={metricNotes}
+                onChange={onChange}
+                placeholder={formalText || 'Escribe las observaciones métricas aquí...'}
                 disabled={!canEdit}
             />
+            {canEdit && (
+                <button type="button" className="btn btn-secondary" disabled={!hasUnsavedChanges} onClick={onSaveMetric}>
+                    Guardar nota
+                </button>
+            )}
         </div>
     );
 });

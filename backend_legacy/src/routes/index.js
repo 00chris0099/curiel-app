@@ -1,9 +1,8 @@
 const express = require('express');
-const os = require('os');
+const { timingSafeEqual, createHash } = require('node:crypto');
 const config = require('../config');
 const { prisma } = require('../lib/databases');
-const { client: metricsClient, httpRequestDuration, httpRequestTotal } = require('../utils/metrics');
-const { getCacheStatus } = require('../utils/cache');
+const { client: metricsClient } = require('../utils/metrics');
 const authRoutes = require('./authRoutes');
 const usersRoutes = require('./usersRoutes');
 const inspectionRoutes = require('./inspectionRoutes');
@@ -21,8 +20,13 @@ const pdfTemplateRoutes = require('./pdfTemplateRoutes');
 const googleAuthRoutes = require('./googleAuthRoutes');
 
 const router = express.Router();
+router.get('/public/final-report', require('../services/finalReportDelivery').downloadFinalReport);
 
 router.get('/metrics', async (req, res) => {
+    const token = process.env.METRICS_TOKEN;
+    if (!token) return res.status(404).end();
+    const hash = value => createHash('sha256').update(value).digest();
+    if (!timingSafeEqual(hash(req.get('Authorization') || ''), hash('Bearer ' + token))) return res.status(401).end();
     try {
         res.set('Content-Type', metricsClient.register.contentType);
         res.end(await metricsClient.register.metrics());
@@ -31,59 +35,14 @@ router.get('/metrics', async (req, res) => {
     }
 });
 
-const checkDatabaseStatus = async () => {
-    const databases = ['auth', 'inspecciones', 'media', 'admin', 'notificaciones', 'alertas', 'auditoria'];
-    const results = {};
-
-    const checks = databases.map(async (name) => {
-        try {
-            const start = Date.now();
-            await prisma[name].$queryRawUnsafe('SELECT 1');
-            results[name] = { status: 'connected', latency: `${Date.now() - start}ms` };
-        } catch (error) {
-            results[name] = { status: 'error', error: error.message };
-        }
-    });
-
-    await Promise.all(checks);
-    return results;
-};
-
-router.get('/health', async (req, res) => {
-    const databases = await checkDatabaseStatus();
-    const allConnected = Object.values(databases).every(db => db.status === 'connected');
-
-    const memUsage = process.memoryUsage();
-    const uptime = process.uptime();
-
-    const healthData = {
-        success: true,
-        status: allConnected ? 'operational' : 'degraded',
-        timestamp: new Date().toISOString(),
-        env: config.server.env,
-        uptime: `${Math.floor(uptime / 86400)}d ${Math.floor((uptime % 86400) / 3600)}h ${Math.floor((uptime % 3600) / 60)}m`,
-        uptimeSeconds: Math.round(uptime),
-        databases,
-        cache: getCacheStatus(),
-        memory: {
-            rss: `${Math.round(memUsage.rss / 1024 / 1024)}MB`,
-            heapUsed: `${Math.round(memUsage.heapUsed / 1024 / 1024)}MB`,
-            heapTotal: `${Math.round(memUsage.heapTotal / 1024 / 1024)}MB`,
-            external: `${Math.round(memUsage.external / 1024 / 1024)}MB`
-        },
-        system: {
-            platform: os.platform(),
-            arch: os.arch(),
-            cpus: os.cpus().length,
-            loadAvg: os.loadavg().map((l) => l.toFixed(2)),
-            freeMemory: `${Math.round(os.freemem() / 1024 / 1024)}MB`,
-            totalMemory: `${Math.round(os.totalmem() / 1024 / 1024)}MB`
-        },
-        version: process.env.npm_package_version || '1.0.0'
-    };
-
-    const statusCode = healthData.status === 'operational' ? 200 : 503;
-    res.status(statusCode).json(healthData);
+router.get('/health', async (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+        await prisma.inspecciones.$queryRaw`SELECT inspection_id FROM final_inspection_reports LIMIT 0`;
+        return res.json({ success: true, status: 'operational' });
+    } catch {
+        return res.status(503).json({ success: false, status: 'degraded' });
+    }
 });
 
 router.use('/auth', authRoutes);

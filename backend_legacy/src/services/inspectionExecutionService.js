@@ -1,8 +1,9 @@
 const { prisma } = require('../lib/databases');
-const { uploadToCloudinary } = require('../utils/cloudinary');
 const { AppError } = require('../middlewares/errorHandler');
+const { assertExecutionRevision } = require('../middlewares/executionRevision');
+const { persistInspectionPhoto } = require('./inspectionPhotoStorage');
 const notificationService = require('./notificationService');
-const pdfCacheService = require('./pdfCacheService');
+const logger = require('../utils/logger');
 
 const defaultAreas = [
     { name: 'BALCÓN', category: 'exterior' },
@@ -22,14 +23,9 @@ class InspectionExecutionService {
     }
 
     async getExecutionData(inspectionId, userId, userRole, isMasterAdmin = false) {
-        await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        const summary = await this._recalculateSummary(inspectionId);
+        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
 
-        const inspection = await prisma.inspecciones.inspection.findUnique({
-            where: { id: inspectionId }
-        });
-
-        const [areas, observations, photos] = await Promise.all([
+        const [areas, observations, photos, summary] = await Promise.all([
             prisma.inspecciones.inspectionArea.findMany({
                 where: { inspectionId },
                 orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
@@ -41,7 +37,8 @@ class InspectionExecutionService {
             prisma.media.photo.findMany({
                 where: { inspectionId },
                 orderBy: { createdAt: 'desc' }
-            })
+            }),
+            prisma.inspecciones.inspectionSummary.findUnique({ where: { inspectionId } })
         ]);
 
         return {
@@ -55,53 +52,55 @@ class InspectionExecutionService {
     }
 
     async createDefaultAreas(inspectionId, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+            const existingAreas = await tx.inspectionArea.findMany({
+                where: { inspectionId },
+                select: { name: true, sortOrder: true }
+            });
 
-        const existingAreas = await prisma.inspecciones.inspectionArea.findMany({
-            where: { inspectionId },
-            select: { name: true, sortOrder: true }
+            const existingNames = new Set(existingAreas.map(a => String(a.name || '').trim().toUpperCase()));
+            const maxSortOrder = existingAreas.reduce((max, a) => Math.max(max, a.sortOrder || 0), 0);
+            const areasToCreate = defaultAreas
+                .filter(a => !existingNames.has(String(a.name || '').trim().toUpperCase()))
+                .map((a, index) => ({
+                    inspectionId,
+                    name: a.name,
+                    category: a.category,
+                    status: 'pendiente',
+                    sortOrder: maxSortOrder + index + 1,
+                    syncKey: `default:${a.name}`
+                }));
+
+            const createdCount = areasToCreate.length
+                ? (await tx.inspectionArea.createMany({ data: areasToCreate, skipDuplicates: true })).count
+                : 0;
+
+            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+
+            return {
+                createdCount,
+                summary: this._serializeSummary(summary),
+                areas: areasToCreate
+            };
         });
-
-        const existingNames = new Set(existingAreas.map(a => String(a.name || '').trim().toUpperCase()));
-        const maxSortOrder = existingAreas.reduce((max, a) => Math.max(max, a.sortOrder || 0), 0);
-        const areasToCreate = defaultAreas
-            .filter(a => !existingNames.has(String(a.name || '').trim().toUpperCase()))
-            .map((a, index) => ({
-                inspectionId,
-                name: a.name,
-                category: a.category,
-                status: 'pendiente',
-                sortOrder: maxSortOrder + index + 1
-            }));
-
-        if (areasToCreate.length > 0) {
-            await prisma.inspecciones.inspectionArea.createMany({ data: areasToCreate });
-        }
-
-        const summary = await this._recalculateSummary(inspectionId);
-
-        return {
-            createdCount: areasToCreate.length,
-            summary: this._serializeSummary(summary),
-            areas: areasToCreate
-        };
     }
 
     async createArea(inspectionId, areaData, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
-        await pdfCacheService.invalidateCache(inspectionId);
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+            const maxResult = await tx.inspectionArea.aggregate({
+                _max: { sortOrder: true },
+                where: { inspectionId }
+            });
 
-        const maxResult = await prisma.inspecciones.inspectionArea.aggregate({
-            _max: { sortOrder: true },
-            where: { inspectionId }
-        });
-
-        const area = await prisma.inspecciones.inspectionArea.create({
-            data: {
+            const syncKey = areaData.syncKey;
+            const name = this._normalizeAreaName(areaData.name);
+            const existingDefault = syncKey === `default:${name}`
+                ? await tx.inspectionArea.findFirst({ where: { inspectionId, name: { equals: name, mode: 'insensitive' } } })
+                : null;
+            const area = existingDefault || await this._createOnce(tx.inspectionArea, {
                 inspectionId,
-                name: this._normalizeAreaName(areaData.name),
+                syncKey,
+                name,
                 category: areaData.category,
                 lengthM: this._toNullableDecimal(areaData.lengthM),
                 widthM: this._toNullableDecimal(areaData.widthM),
@@ -110,92 +109,86 @@ class InspectionExecutionService {
                 notes: this._toNullableText(areaData.notes),
                 status: areaData.status || 'pendiente',
                 sortOrder: areaData.sortOrder ?? ((maxResult._max.sortOrder || 0) + 1)
-            }
+            });
+
+            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+
+            return {
+                area: this._serializeArea(area),
+                summary: this._serializeSummary(summary)
+            };
         });
-
-        const summary = await this._recalculateSummary(inspectionId);
-
-        return {
-            area: this._serializeArea(area),
-            summary: this._serializeSummary(summary)
-        };
     }
 
     async updateArea(inspectionId, areaId, areaData, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
-        await pdfCacheService.invalidateCache(inspectionId);
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+            const current = await this._getAreaOrThrow(areaId, inspectionId, tx);
 
-        await this._getAreaOrThrow(areaId, inspectionId);
+            const data = {};
+            if (areaData.name !== undefined) data.name = this._normalizeAreaName(areaData.name);
+            if (areaData.category !== undefined) data.category = areaData.category;
+            if (areaData.lengthM !== undefined) data.lengthM = this._toNullableDecimal(areaData.lengthM);
+            if (areaData.widthM !== undefined) data.widthM = this._toNullableDecimal(areaData.widthM);
+            if (areaData.ceilingHeightM !== undefined) data.ceilingHeightM = this._toNullableDecimal(areaData.ceilingHeightM);
+            if (areaData.notes !== undefined) data.notes = this._toNullableText(areaData.notes);
+            if (areaData.status !== undefined) data.status = areaData.status;
+            if (areaData.sortOrder !== undefined) data.sortOrder = areaData.sortOrder;
 
-        const data = {};
-        if (areaData.name !== undefined) data.name = this._normalizeAreaName(areaData.name);
-        if (areaData.category !== undefined) data.category = areaData.category;
-        if (areaData.lengthM !== undefined) data.lengthM = this._toNullableDecimal(areaData.lengthM);
-        if (areaData.widthM !== undefined) data.widthM = this._toNullableDecimal(areaData.widthM);
-        if (areaData.ceilingHeightM !== undefined) data.ceilingHeightM = this._toNullableDecimal(areaData.ceilingHeightM);
-        if (areaData.notes !== undefined) data.notes = this._toNullableText(areaData.notes);
-        if (areaData.status !== undefined) data.status = areaData.status;
-        if (areaData.sortOrder !== undefined) data.sortOrder = areaData.sortOrder;
+            this._assertExpectedEdit(current, areaData.expected, data, 'El área');
+            if (data.lengthM !== undefined || data.widthM !== undefined) {
+                data.calculatedAreaM2 = this._calculateArea(
+                    data.lengthM !== undefined ? data.lengthM : current.lengthM,
+                    data.widthM !== undefined ? data.widthM : current.widthM
+                );
+            }
 
-        if (data.lengthM !== undefined || data.widthM !== undefined) {
-            const current = await prisma.inspecciones.inspectionArea.findUnique({ where: { id: areaId } });
-            data.calculatedAreaM2 = this._calculateArea(
-                data.lengthM !== undefined ? data.lengthM : current.lengthM,
-                data.widthM !== undefined ? data.widthM : current.widthM
-            );
-        }
+            const area = await tx.inspectionArea.update({
+                where: { id: areaId },
+                data
+            });
 
-        const area = await prisma.inspecciones.inspectionArea.update({
-            where: { id: areaId },
-            data
+            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+
+            return {
+                area: this._serializeArea(area),
+                summary: this._serializeSummary(summary)
+            };
         });
-
-        const summary = await this._recalculateSummary(inspectionId);
-
-        return {
-            area: this._serializeArea(area),
-            summary: this._serializeSummary(summary)
-        };
     }
 
-    async deleteArea(inspectionId, areaId, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
-        await pdfCacheService.invalidateCache(inspectionId);
+    async deleteArea(inspectionId, areaId, userId, userRole, isMasterAdmin = false, expectedUpdatedAt) {
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+            assertExecutionRevision(await this._getAreaOrThrow(areaId, inspectionId, tx), expectedUpdatedAt);
 
-        await this._getAreaOrThrow(areaId, inspectionId);
+            const [observationCount, photoCount] = await Promise.all([
+                tx.inspectionObservation.count({ where: { areaId, inspectionId } }),
+                tx.photo.count({ where: { areaId, inspectionId } })
+            ]);
 
-        const [observationCount, photoCount] = await Promise.all([
-            prisma.inspecciones.inspectionObservation.count({ where: { areaId, inspectionId } }),
-            prisma.media.photo.count({ where: { areaId, inspectionId } })
-        ]);
+            if (observationCount > 0 || photoCount > 0) {
+                throw new AppError('No se puede eliminar un área que ya tiene observaciones o fotos asociadas', 400, 'AREA_HAS_DATA');
+            }
 
-        if (observationCount > 0 || photoCount > 0) {
-            throw new AppError('No se puede eliminar un área que ya tiene observaciones o fotos asociadas', 400, 'AREA_HAS_DATA');
-        }
+            const area = await tx.inspectionArea.delete({ where: { id: areaId } });
+            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
 
-        const area = await prisma.inspecciones.inspectionArea.delete({ where: { id: areaId } });
-        const summary = await this._recalculateSummary(inspectionId);
-
-        return {
-            area: this._serializeArea(area),
-            summary: this._serializeSummary(summary)
-        };
+            return {
+                area: this._serializeArea(area),
+                summary: this._serializeSummary(summary)
+            };
+        });
     }
 
     async createObservation(inspectionId, observationData, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
-        await pdfCacheService.invalidateCache(inspectionId);
-        await this._getAreaOrThrow(observationData.areaId, inspectionId);
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+            await this._getAreaOrThrow(observationData.areaId, inspectionId, tx);
 
-        const observation = await prisma.inspecciones.inspectionObservation.create({
-            data: {
+            const observation = await this._createOnce(tx.inspectionObservation, {
                 inspectionId,
+                syncKey: observationData.syncKey,
                 areaId: observationData.areaId,
                 title: observationData.title,
-                description: observationData.description,
+                description: observationData.description || '',
                 severity: observationData.severity,
                 type: observationData.type,
                 recommendation: this._toNullableText(observationData.recommendation),
@@ -203,83 +196,91 @@ class InspectionExecutionService {
                 metricUnit: this._toNullableText(observationData.metricUnit),
                 status: observationData.status || 'pendiente',
                 createdBy: userId
-            }
+            });
+
+            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+
+            return {
+                observation: this._serializeObservation(observation),
+                summary: this._serializeSummary(summary)
+            };
         });
-
-        const summary = await this._recalculateSummary(inspectionId);
-
-        return {
-            observation: this._serializeObservation(observation),
-            summary: this._serializeSummary(summary)
-        };
     }
 
     async updateObservation(inspectionId, observationId, observationData, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
-        await pdfCacheService.invalidateCache(inspectionId);
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+            const current = await this._getObservationOrThrow(observationId, inspectionId, tx);
 
-        await this._getObservationOrThrow(observationId, inspectionId);
+            if (observationData.areaId) {
+                await this._getAreaOrThrow(observationData.areaId, inspectionId, tx);
+            }
 
-        if (observationData.areaId) {
-            await this._getAreaOrThrow(observationData.areaId, inspectionId);
-        }
+            const data = {};
+            if (observationData.areaId !== undefined) data.areaId = observationData.areaId;
+            if (observationData.title !== undefined) data.title = observationData.title;
+            if (observationData.description !== undefined) data.description = observationData.description || '';
+            if (observationData.severity !== undefined) data.severity = observationData.severity;
+            if (observationData.type !== undefined) data.type = observationData.type;
+            if (observationData.recommendation !== undefined) data.recommendation = this._toNullableText(observationData.recommendation);
+            if (observationData.metricValue !== undefined) data.metricValue = this._toNullableDecimal(observationData.metricValue);
+            if (observationData.metricUnit !== undefined) data.metricUnit = this._toNullableText(observationData.metricUnit);
+            if (observationData.status !== undefined) data.status = observationData.status;
 
-        const data = {};
-        if (observationData.areaId !== undefined) data.areaId = observationData.areaId;
-        if (observationData.title !== undefined) data.title = observationData.title;
-        if (observationData.description !== undefined) data.description = observationData.description;
-        if (observationData.severity !== undefined) data.severity = observationData.severity;
-        if (observationData.type !== undefined) data.type = observationData.type;
-        if (observationData.recommendation !== undefined) data.recommendation = this._toNullableText(observationData.recommendation);
-        if (observationData.metricValue !== undefined) data.metricValue = this._toNullableDecimal(observationData.metricValue);
-        if (observationData.metricUnit !== undefined) data.metricUnit = this._toNullableText(observationData.metricUnit);
-        if (observationData.status !== undefined) data.status = observationData.status;
+            this._assertExpectedEdit(current, observationData.expected, data, 'La observación');
+            const observation = await tx.inspectionObservation.update({ where: { id: observationId }, data });
+            if (data.areaId) {
+                await tx.photo.updateMany({ where: { inspectionId, observationId }, data: { areaId: data.areaId } });
+            }
 
-        const observation = await prisma.inspecciones.inspectionObservation.update({
-            where: { id: observationId },
-            data
+            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+
+            return {
+                observation: this._serializeObservation(observation),
+                summary: this._serializeSummary(summary)
+            };
         });
-
-        const summary = await this._recalculateSummary(inspectionId);
-
-        return {
-            observation: this._serializeObservation(observation),
-            summary: this._serializeSummary(summary)
-        };
     }
 
-    async deleteObservation(inspectionId, observationId, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
-        await pdfCacheService.invalidateCache(inspectionId);
+    async deleteObservation(inspectionId, observationId, userId, userRole, isMasterAdmin = false, expectedUpdatedAt) {
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+            const observation = await this._getObservationOrThrow(observationId, inspectionId, tx);
+            assertExecutionRevision(observation, expectedUpdatedAt);
 
-        const observation = await this._getObservationOrThrow(observationId, inspectionId);
-
-        await prisma.inspecciones.$transaction(async (tx) => {
-            await tx.media.photo.updateMany({
+            await tx.photo.updateMany({
                 where: { observationId, inspectionId },
-                data: { observationId: null }
+                data: { observationId: null, type: 'area', areaId: observation.areaId }
             });
 
             await tx.inspectionObservation.delete({ where: { id: observationId } });
+
+            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+
+            return {
+                observation: this._serializeObservation(observation),
+                summary: this._serializeSummary(summary)
+            };
         });
+    }
 
-        const summary = await this._recalculateSummary(inspectionId);
-
-        return {
-            observation: this._serializeObservation(observation),
-            summary: this._serializeSummary(summary)
-        };
+    async _createOnce(model, data) {
+        if (!data.syncKey) return model.create({ data });
+        const where = { inspectionId_syncKey: { inspectionId: data.inspectionId, syncKey: data.syncKey } };
+        try {
+            return await model.upsert({ where, create: data, update: {} });
+        } catch (error) {
+            if (error.code !== 'P2002') throw error;
+            const existing = await model.findUnique({ where });
+            if (!existing) throw error;
+            return existing;
+        }
     }
 
     async createPhoto(inspectionId, payload, file, userId, userRole, isMasterAdmin = false) {
         const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
         this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
-        await pdfCacheService.invalidateCache(inspectionId);
 
         let areaId = payload.areaId || null;
-        let observationId = payload.observationId || null;
+        const observationId = payload.observationId || null;
 
         if (areaId) {
             await this._getAreaOrThrow(areaId, inspectionId);
@@ -287,7 +288,10 @@ class InspectionExecutionService {
 
         if (observationId) {
             const observation = await this._getObservationOrThrow(observationId, inspectionId);
-            if (!areaId) areaId = observation.areaId;
+            if (areaId && areaId !== observation.areaId) {
+                throw new AppError('La observación no pertenece al área indicada', 400, 'PHOTO_AREA_MISMATCH');
+            }
+            areaId = observation.areaId;
         }
 
         if (payload.type === 'observacion' && !observationId) {
@@ -295,116 +299,65 @@ class InspectionExecutionService {
         }
 
         if (payload.type === 'area' && !areaId) {
-            const firstArea = await prisma.inspecciones.inspectionArea.findFirst({
-                where: { inspectionId },
-                orderBy: { sortOrder: 'asc' }
-            });
-            if (firstArea) {
-                areaId = firstArea.id;
-            } else {
-                throw new AppError('Las fotos de área deben asociarse a un área. Crea al menos un área primero.', 400, 'AREA_REQUIRED');
+            throw new AppError('Selecciona el área a la que pertenece la foto', 400, 'AREA_REQUIRED');
+        }
+
+        const defaults = await this._getDefaultConsideracion();
+        const photo = await persistInspectionPhoto({
+            inspectionId,
+            areaId,
+            observationId,
+            checklistItemId: null,
+            type: payload.type,
+            url: payload.url,
+            caption: this._toNullableText(payload.caption),
+            latitude: this._toNullableDecimal(payload.latitude),
+            longitude: this._toNullableDecimal(payload.longitude),
+            clientId: this._toNullableText(payload.clientId),
+            isMain: Boolean(payload.isMain),
+            uploadedById: userId
+        }, file, (data) => prisma.inspecciones.$transaction(async (tx) => {
+            await this._lockInspection(tx, inspectionId);
+            const current = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin, tx);
+            this._assertInspectionEditable(current, userRole, isMasterAdmin);
+            if (areaId) await this._getAreaOrThrow(areaId, inspectionId, tx);
+            if (observationId && (await this._getObservationOrThrow(observationId, inspectionId, tx)).areaId !== areaId) {
+                throw new AppError('El área de la observación cambió durante la carga', 409, 'PHOTO_AREA_MISMATCH');
             }
-        }
+            const saved = await tx.photo.create({ data });
+            if (data.isMain && areaId) await this._unsetMainPhotosExcept(inspectionId, areaId, saved.id, tx);
+            await tx.inspectionSummary.upsert({ where: { inspectionId }, create: {
+                inspectionId, generalConclusion: defaults,
+            }, update: {} });
+            return saved;
+        }));
 
-        let url = payload.url || null;
-        let publicId = null;
-
-        if (file) {
-            const cloudinaryResult = await uploadToCloudinary(file, {
-                folder: `curiel/inspections/${inspectionId}/execution`
-            });
-            url = cloudinaryResult.secure_url;
-            publicId = cloudinaryResult.public_id;
-        }
-
-        if (!url) {
-            throw new AppError('Debes adjuntar una foto o indicar una URL válida', 400, 'PHOTO_SOURCE_REQUIRED');
-        }
-
-        // Idempotencia: si la foto ya fue creada (mismo clientId del dispositivo), no duplicar.
-        if (payload.clientId) {
-            const existingById = await prisma.media.photo.findFirst({
-                where: { inspectionId, clientId: payload.clientId }
-            });
-            if (existingById) {
-                return {
-                    photo: this._serializePhoto(existingById),
-                    summary: this._serializeSummary(await this._recalculateSummary(inspectionId))
-                };
-            }
-        }
-
-        const existingPhoto = await prisma.media.photo.findFirst({
-            where: { inspectionId, url }
-        });
-        if (existingPhoto) {
-            return {
-                photo: this._serializePhoto(existingPhoto),
-                summary: this._serializeSummary(await this._recalculateSummary(inspectionId))
-            };
-        }
-
-        const photo = await prisma.media.photo.create({
-            data: {
-                inspectionId,
-                areaId,
-                observationId,
-                checklistItemId: null,
-                type: payload.type,
-                url,
-                publicId,
-                caption: this._toNullableText(payload.caption),
-                latitude: this._toNullableDecimal(payload.latitude),
-                longitude: this._toNullableDecimal(payload.longitude),
-                clientId: this._toNullableText(payload.clientId),
-                isMain: payload.isMain ? true : false,
-                uploadedById: userId
-            }
-        });
-
-        if (payload.isMain && areaId) {
-            await this._unsetMainPhotosExcept(inspectionId, areaId, photo.id);
-        }
-
-        const summary = await this._recalculateSummary(inspectionId);
-
-        return {
-            photo: this._serializePhoto(photo),
-            summary: this._serializeSummary(summary)
-        };
+        const summary = await prisma.inspecciones.inspectionSummary.findUnique({ where: { inspectionId } });
+        return { photo: this._serializePhoto(photo), summary: summary && this._serializeSummary(summary) };
     }
 
     async updatePhoto(inspectionId, photoId, photoData, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
-        await pdfCacheService.invalidateCache(inspectionId);
-
-        const photo = await prisma.media.photo.findFirst({
-            where: { id: photoId, inspectionId }
-        });
-
-        if (!photo) {
-            throw new AppError('Foto no encontrada en esta inspección', 404, 'PHOTO_NOT_FOUND');
-        }
-
         const data = {};
         if (photoData.caption !== undefined) data.caption = this._toNullableText(photoData.caption);
-        if (photoData.isMain !== undefined) data.isMain = photoData.isMain ? true : false;
+        if (photoData.isMain !== undefined) data.isMain = Boolean(photoData.isMain);
 
-        if (photoData.isMain && photo.areaId) {
-            await this._unsetMainPhotosExcept(inspectionId, photo.areaId, photo.id);
-        }
-
-        const updated = await prisma.media.photo.update({
-            where: { id: photoId },
-            data
+        const updated = await prisma.inspecciones.$transaction(async (tx) => {
+            await this._lockInspection(tx, inspectionId);
+            const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin, tx);
+            this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
+            const photo = await tx.photo.findFirst({ where: { id: photoId, inspectionId } });
+            if (!photo) throw new AppError('Foto no encontrada en esta inspección', 404, 'PHOTO_NOT_FOUND');
+            this._assertExpectedEdit(photo, photoData.expected, data, 'La foto');
+            if (data.isMain && photo.areaId) {
+                await this._unsetMainPhotosExcept(inspectionId, photo.areaId, photo.id, tx);
+            }
+            return tx.photo.update({ where: { id: photoId }, data });
         });
-
         return { photo: this._serializePhoto(updated) };
     }
 
-    async _unsetMainPhotosExcept(inspectionId, areaId, keepPhotoId) {
-        await prisma.media.photo.updateMany({
+    async _unsetMainPhotosExcept(inspectionId, areaId, keepPhotoId, db = prisma.media) {
+        await db.photo.updateMany({
             where: {
                 inspectionId,
                 areaId,
@@ -416,112 +369,190 @@ class InspectionExecutionService {
     }
 
     async updateSummary(inspectionId, summaryData, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-        if (!isMasterAdmin && userRole === 'inspector' && ['lista_revision', 'finalizada', 'cancelada'].includes(inspection.status)) {
-            throw new AppError('La inspección ya no puede ser editada por el inspector', 400, 'INSPECTION_COMPLETED');
-        }
-        await pdfCacheService.invalidateCache(inspectionId);
-
-        await this._recalculateSummary(inspectionId);
-
         if (summaryData.reportStatus === 'aprobado' && !['admin', 'arquitecto'].includes(userRole) && !isMasterAdmin) {
             throw new AppError('Solo admin o arquitecto pueden aprobar el informe', 403, 'FORBIDDEN');
         }
-
-        const data = {};
-        if (summaryData.generalConclusion !== undefined) data.generalConclusion = this._toNullableText(summaryData.generalConclusion);
-        if (summaryData.finalRecommendations !== undefined) data.finalRecommendations = this._toNullableText(summaryData.finalRecommendations);
-        if (summaryData.reportStatus !== undefined) data.reportStatus = summaryData.reportStatus;
-
-        const summary = await prisma.inspecciones.inspectionSummary.update({
-            where: { inspectionId },
-            data
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+            const current = await this._refreshLockedSummary(tx, inspectionId, defaults);
+            const data = {};
+            for (const key of ['generalConclusion', 'finalRecommendations', 'metricNotes', 'reportStatus']) {
+                if (summaryData[key] === undefined) continue;
+                const next = key === 'reportStatus' ? summaryData[key] : this._toNullableText(summaryData[key]);
+                this._assertExpectedSummary(current, key, summaryData.expected?.[key], next);
+                data[key] = next;
+            }
+            const updated = await tx.inspectionSummary.update({ where: { inspectionId }, data });
+            return this._serializeSummary(updated);
         });
-
-        return this._serializeSummary(summary);
     }
 
-    async completeInspection(inspectionId, payload, userId, userRole, isMasterAdmin = false) {
-        const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
-
-        const areaCount = await prisma.inspecciones.inspectionArea.count({ where: { inspectionId } });
-        if (areaCount === 0) {
-            throw new AppError('Debes registrar al menos un área antes de finalizar la inspección', 400, 'AREAS_REQUIRED');
+    _assertExpectedEdit(current, expected, changes, subject) {
+        if (!expected) return; // Compatibilidad con clientes anteriores.
+        const conflicts = [];
+        for (const [field, next] of Object.entries(changes)) {
+            if (!Object.hasOwn(expected, field)) continue;
+            const base = expected[field];
+            const normalize = (value) => {
+                if (value == null) return null;
+                if (typeof base === 'number' || typeof next === 'number') return Number(value);
+                if (value === '' && (base === null || next === null)) return null;
+                return value;
+            };
+            const stored = normalize(current[field]);
+            if (stored !== normalize(base) && stored !== normalize(next)) conflicts.push(field);
         }
+        if (conflicts.length) {
+            throw new AppError(`${subject} cambió en otro dispositivo. Tus cambios no se aplicaron.`, 409, 'EXECUTION_EDIT_CONFLICT', { fields: conflicts });
+        }
+    }
 
-        const allAreas = await prisma.inspecciones.inspectionArea.findMany({
-            where: { inspectionId },
-            select: { id: true, name: true, calculatedAreaM2: true }
+    _assertExpectedSummary(current, field, expected, next) {
+        const previous = current?.[field] ?? null;
+        if (expected !== undefined && previous !== expected && previous !== next) {
+            throw new AppError('El resumen cambió en otro dispositivo. Revisa la versión actual antes de volver a guardar.', 409, 'EXECUTION_EDIT_CONFLICT');
+        }
+    }
+
+    async _editExecution(inspectionId, userId, userRole, isMasterAdmin, edit) {
+        const defaults = await this._getDefaultConsideracion();
+        return prisma.inspecciones.$transaction(async tx => {
+            await this._lockInspection(tx, inspectionId);
+            this._assertInspectionEditable(await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin, tx), userRole, isMasterAdmin);
+            return edit(tx, defaults);
         });
+    }
 
-        const murosArea = allAreas.find(a => a.name.toLowerCase() === 'muros y vanos');
-        if (!murosArea || !murosArea.calculatedAreaM2 || this._toNumber(murosArea.calculatedAreaM2) <= 0) {
-            throw new AppError('Debes registrar el área Muros y vanos con sus dimensiones antes de completar la inspección', 400, 'MURS_Y_VANOS_REQUIRED');
+    async _refreshLockedSummary(tx, inspectionId, defaults) {
+        await this._recalculateMurosYVanosArea(inspectionId, tx);
+        return this._recalculateSummary(inspectionId, tx, defaults);
+    }
+
+    async completeInspection(inspectionId, payload, userId, userRole, isMasterAdmin = false, statusChange) {
+        if (!payload.completionId) {
+            const inspection = await this._getInspectionWithAccess(
+                inspectionId, userId, userRole, isMasterAdmin, prisma.inspecciones, Boolean(statusChange)
+            );
+            this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
         }
+        const defaults = await this._getDefaultConsideracion();
+        const result = await prisma.inspecciones.$transaction(async (tx) => {
+            await this._lockInspection(tx, inspectionId);
+            const current = await this._getInspectionWithAccess(
+                inspectionId, userId, userRole, isMasterAdmin, tx, Boolean(statusChange)
+            );
 
-        const totalArea = allAreas.reduce((sum, a) => sum + this._toNumber(a.calculatedAreaM2), 0);
-        const murosAreaM2 = this._toNumber(murosArea.calculatedAreaM2);
-        const murosPercentage = totalArea > 0 ? (murosAreaM2 / totalArea) * 100 : 0;
+            if (payload.completionId) {
+                const history = await tx.inspectionStatusHistory.findUnique({ where: { id: payload.completionId } });
+                if (history) {
+                    if (history.inspectionId !== inspectionId || history.changedByUserId !== userId || history.toStatus !== 'lista_revision') {
+                        throw new AppError('La solicitud de cierre ya fue utilizada', 409, 'COMPLETION_CONFLICT');
+                    }
+                    const summary = await tx.inspectionSummary.findUnique({ where: { inspectionId } });
+                    return { inspection: current, summary: this._serializeSummary(summary), history, repeated: true };
+                }
+            }
 
-        await this._upsertMurosObservation(inspectionId, murosArea.id, murosPercentage, murosAreaM2, totalArea);
+            this._assertInspectionEditable(current, userRole, isMasterAdmin);
+            if (!['pendiente', 'en_proceso', 'reprogramada'].includes(current.status)) {
+                throw new AppError('La inspección debe estar en ejecución para enviarla a revisión', 400, 'INVALID_COMPLETION_STATUS');
+            }
 
-        const summary = await this._recalculateSummary(inspectionId);
-        if (!summary.generalConclusion && !summary.finalRecommendations) {
-            throw new AppError('Completa la conclusión general o las recomendaciones finales antes de finalizar', 400, 'SUMMARY_REQUIRED');
-        }
+            await this.assertRequiredReportPhotos(inspectionId, tx);
 
-        let reportStatus = payload.reportStatus || 'listo_para_revision';
-        if (reportStatus === 'aprobado' && !['admin', 'arquitecto'].includes(userRole) && !isMasterAdmin) {
-            reportStatus = 'listo_para_revision';
-        }
-
-        const previousStatus = inspection.status;
-
-        await prisma.inspecciones.$transaction(async (tx) => {
-            await tx.inspectionSummary.update({
+            await this._recalculateMurosYVanosArea(inspectionId, tx);
+            const areas = await tx.inspectionArea.findMany({
                 where: { inspectionId },
-                data: { reportStatus }
+                select: { id: true, name: true, calculatedAreaM2: true }
             });
+            const muros = areas.find((area) => area.name.trim().toLowerCase() === 'muros y vanos');
+            const total = areas.reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0);
+            if (!muros || muros.calculatedAreaM2 === null || total <= 0) {
+                throw new AppError('Registra las medidas y el área Muros y vanos antes de finalizar', 400, 'MURS_Y_VANOS_REQUIRED');
+            }
 
-            await tx.inspection.update({
+            const storedSummary = await tx.inspectionSummary.findUnique({ where: { inspectionId } });
+            for (const key of ['generalConclusion', 'finalRecommendations', 'metricNotes']) {
+                if (payload[key] !== undefined) this._assertExpectedSummary(storedSummary, key, payload.expected?.[key], this._toNullableText(payload[key]));
+            }
+            const generalConclusion = payload.generalConclusion === undefined
+                ? storedSummary?.generalConclusion ?? (storedSummary ? null : defaults)
+                : this._toNullableText(payload.generalConclusion);
+            const finalRecommendations = payload.finalRecommendations === undefined
+                ? storedSummary?.finalRecommendations
+                : this._toNullableText(payload.finalRecommendations);
+            if (!generalConclusion && !finalRecommendations) {
+                throw new AppError('Completa la conclusión general o las recomendaciones finales antes de finalizar', 400, 'SUMMARY_REQUIRED');
+            }
+            const walls = this._toNumber(muros.calculatedAreaM2);
+            await this._upsertMurosObservation(inspectionId, muros.id, walls / total * 100, walls, total, userId, tx);
+            await this._recalculateSummary(inspectionId, tx, defaults);
+
+            const canApprove = isMasterAdmin || ['admin', 'arquitecto'].includes(userRole);
+            const requestedStatus = payload.reportStatus || storedSummary?.reportStatus;
+            const summary = await tx.inspectionSummary.update({
+                where: { inspectionId },
+                data: {
+                    generalConclusion,
+                    finalRecommendations,
+                    ...(payload.metricNotes !== undefined ? { metricNotes: this._toNullableText(payload.metricNotes) } : {}),
+                    reportStatus: canApprove && requestedStatus === 'aprobado' ? 'aprobado' : 'listo_para_revision'
+                }
+            });
+            const inspection = await tx.inspection.update({
                 where: { id: inspectionId },
                 data: { status: 'lista_revision', completedDate: null }
             });
-
-            if (previousStatus !== 'lista_revision') {
-                await tx.inspectionStatusHistory.create({
-                    data: {
-                        inspectionId,
-                        changedByUserId: userId,
-                        fromStatus: previousStatus,
-                        toStatus: 'lista_revision',
-                        reasonCode: null,
-                        reasonLabel: null,
-                        comment: null,
-                        notifyClient: false,
-                        notifyInspector: false
-                    }
-                });
-            }
+            const history = await tx.inspectionStatusHistory.create({
+                data: {
+                    id: payload.completionId,
+                    inspectionId,
+                    changedByUserId: userId,
+                    fromStatus: current.status,
+                    toStatus: 'lista_revision',
+                    reasonCode: statusChange?.reasonCode || null,
+                    reasonLabel: statusChange?.reasonLabel || null,
+                    comment: this._toNullableText(statusChange?.comment),
+                    notifyClient: Boolean(statusChange?.notifyClient),
+                    notifyInspector: Boolean(statusChange?.notifyInspector)
+                }
+            });
+            return { inspection, summary: this._serializeSummary(summary), history };
         });
 
-        await notificationService.createAndNotifyForRoles(['admin', 'arquitecto', 'supervisor'], {
-            inspectionId: inspection.id,
-            type: 'inspection_ready_for_review',
-            title: 'Inspección lista para revisión',
-            message: `El informe de la inspección ${inspection.projectName} ya está listo para ser revisado.`,
-            category: 'inspection',
-            sendEmail: true
-        }, [inspection.inspectorId]);
-
-        return {
-            inspection,
-            summary: this._serializeSummary(summary)
-        };
+        if (!result.repeated) {
+            try {
+                await notificationService.createAndNotifyForRoles(['admin', 'arquitecto', 'supervisor'], {
+                    inspectionId,
+                    type: 'inspection_ready_for_review',
+                    title: 'Inspección lista para revisión',
+                    message: `El informe de la inspección ${result.inspection.projectName} ya está listo para ser revisado.`,
+                    category: 'inspection',
+                    sendEmail: true
+                }, [result.inspection.inspectorId]);
+            } catch (error) {
+                logger.warn('No se pudo notificar el cierre de la inspección', { inspectionId, error: error.message });
+            }
+        }
+        return result;
     }
 
-    async _getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin = false) {
-        const inspection = await prisma.inspecciones.inspection.findUnique({
+    async _lockInspection(db, inspectionId) {
+        await db.$queryRaw`SELECT id FROM inspections WHERE id = ${inspectionId}::uuid FOR UPDATE`;
+    }
+
+    async assertRequiredReportPhotos(inspectionId, db) {
+        const evidence = await db.photo.findMany({
+            where: { inspectionId, type: { in: ['edificio', 'plano'] } },
+            select: { type: true },
+            distinct: ['type']
+        });
+        if (evidence.length < 2) {
+            throw new AppError('Sincroniza la foto del edificio y el plano antes de finalizar', 400, 'REPORT_PHOTOS_REQUIRED');
+        }
+    }
+
+    async _getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin = false, db = prisma.inspecciones, allowSupervisor = false) {
+        const inspection = await db.inspection.findUnique({
             where: { id: inspectionId }
         });
 
@@ -529,7 +560,8 @@ class InspectionExecutionService {
             throw new AppError('Inspección no encontrada', 404, 'INSPECTION_NOT_FOUND');
         }
 
-        if (!isMasterAdmin && !['admin', 'arquitecto', 'inspector'].includes(userRole)) {
+        if (!isMasterAdmin && !['admin', 'arquitecto', 'inspector'].includes(userRole) &&
+            !(allowSupervisor && userRole === 'supervisor')) {
             throw new AppError('No tienes permisos para acceder a esta inspección', 403, 'FORBIDDEN');
         }
 
@@ -540,8 +572,8 @@ class InspectionExecutionService {
         return inspection;
     }
 
-    async _getAreaOrThrow(areaId, inspectionId) {
-        const area = await prisma.inspecciones.inspectionArea.findFirst({
+    async _getAreaOrThrow(areaId, inspectionId, db = prisma.inspecciones) {
+        const area = await db.inspectionArea.findFirst({
             where: { id: areaId, inspectionId }
         });
 
@@ -552,8 +584,8 @@ class InspectionExecutionService {
         return area;
     }
 
-    async _getObservationOrThrow(observationId, inspectionId) {
-        const observation = await prisma.inspecciones.inspectionObservation.findFirst({
+    async _getObservationOrThrow(observationId, inspectionId, db = prisma.inspecciones) {
+        const observation = await db.inspectionObservation.findFirst({
             where: { id: observationId, inspectionId }
         });
 
@@ -564,100 +596,54 @@ class InspectionExecutionService {
         return observation;
     }
 
-    async _recalculateMurosYVanosArea(inspectionId) {
+    async _recalculateMurosYVanosArea(inspectionId, db = prisma.inspecciones) {
+        const inspection = await db.inspection.findUnique({ where: { id: inspectionId }, select: { notes: true } });
+        const match = inspection?.notes?.match(/\[department-inspection-meta\]([\s\S]*?)\[\/department-inspection-meta\]/);
+        if (!match) return;
+        let squareMeters;
         try {
-            const inspection = await prisma.inspecciones.inspection.findUnique({
-                where: { id: inspectionId },
-                select: { notes: true }
-            });
-            if (!inspection || !inspection.notes) return;
-
-            let squareMeters = null;
-            const match = inspection.notes.match(/\[department-inspection-meta\]([\s\S]*?)\[\/department-inspection-meta\]/);
-            if (match && match[1]) {
-                try {
-                    const meta = JSON.parse(match[1]);
-                    if (meta.squareMeters && !isNaN(Number(meta.squareMeters))) {
-                        squareMeters = Number(meta.squareMeters);
-                    }
-                } catch {}
-            }
-
-            if (squareMeters === null || squareMeters <= 0) return;
-
-            const allAreas = await prisma.inspecciones.inspectionArea.findMany({
-                where: { inspectionId },
-                select: { id: true, name: true, calculatedAreaM2: true }
-            });
-
-            const murosArea = allAreas.find(a => String(a.name || '').toLowerCase() === 'muros y vanos');
-            if (!murosArea) return;
-
-            const otherAreasSum = allAreas
-                .filter(a => a.id !== murosArea.id)
-                .reduce((sum, a) => sum + (this._toNumber(a.calculatedAreaM2) || 0), 0);
-
-            const diffM2 = Math.max(0, this._roundToTwo(squareMeters - otherAreasSum));
-
-            await prisma.inspecciones.inspectionArea.update({
-                where: { id: murosArea.id },
-                data: {
-                    calculatedAreaM2: diffM2,
-                    lengthM: diffM2,
-                    widthM: 1
-                }
-            });
-        } catch (err) {
-            // Silencioso para evitar romper flujos sin metadata
+            squareMeters = Number(JSON.parse(match[1]).squareMeters);
+        } catch {
+            return; // Historial sin metadatos válidos.
         }
+        if (!Number.isFinite(squareMeters) || squareMeters <= 0) return;
+
+        const areas = await db.inspectionArea.findMany({
+            where: { inspectionId },
+            select: { id: true, name: true, calculatedAreaM2: true }
+        });
+        const muros = areas.find((area) => area.name.trim().toLowerCase() === 'muros y vanos');
+        if (!muros) return;
+        const otherArea = areas.filter((area) => area.id !== muros.id)
+            .reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0);
+        const difference = Math.max(0, this._roundToTwo(squareMeters - otherArea));
+        if (muros.calculatedAreaM2 !== null && this._toNumber(muros.calculatedAreaM2) === difference) return;
+
+        await db.inspectionArea.update({
+            where: { id: muros.id },
+            data: { calculatedAreaM2: difference, lengthM: difference, widthM: 1 }
+        });
     }
 
-    async _recalculateSummary(inspectionId) {
-        await this._recalculateMurosYVanosArea(inspectionId);
+    async _recalculateSummary(inspectionId, db, defaultConsideracion) {
 
         const [areas, observations] = await Promise.all([
-            prisma.inspecciones.inspectionArea.findMany({
-                where: { inspectionId },
-                select: { calculatedAreaM2: true }
-            }),
-            prisma.inspecciones.inspectionObservation.findMany({
-                where: { inspectionId },
-                select: { severity: true }
-            })
+            db.inspectionArea.findMany({ where: { inspectionId }, select: { calculatedAreaM2: true } }),
+            db.inspectionObservation.findMany({ where: { inspectionId }, select: { severity: true } })
         ]);
-
-        const totalAreaM2 = areas.reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0);
-        const criticalObservations = observations.filter(i => i.severity === 'critica').length;
-        const highObservations = observations.filter(i => i.severity === 'alta').length;
-        const mediumObservations = observations.filter(i => i.severity === 'media').length;
-        const lightObservations = observations.filter(i => i.severity === 'leve').length;
-
-        const defaultConsideracion = await this._getDefaultConsideracion();
-
-        const summary = await prisma.inspecciones.inspectionSummary.upsert({
+        const counts = {
+            totalAreaM2: this._roundToTwo(areas.reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0)),
+            totalObservations: observations.length,
+            criticalObservations: observations.filter((item) => item.severity === 'critica').length,
+            highObservations: observations.filter((item) => item.severity === 'alta').length,
+            mediumObservations: observations.filter((item) => item.severity === 'media').length,
+            lightObservations: observations.filter((item) => item.severity === 'leve').length
+        };
+        const summary = await db.inspectionSummary.upsert({
             where: { inspectionId },
-            create: {
-                inspectionId,
-                totalAreaM2: this._roundToTwo(totalAreaM2),
-                totalObservations: observations.length,
-                criticalObservations,
-                highObservations,
-                mediumObservations,
-                lightObservations,
-                ...(defaultConsideracion ? { generalConclusion: defaultConsideracion } : {})
-            },
-            update: {
-                totalAreaM2: this._roundToTwo(totalAreaM2),
-                totalObservations: observations.length,
-                criticalObservations,
-                highObservations,
-                mediumObservations,
-                lightObservations
-            }
+            create: { inspectionId, ...counts, ...(defaultConsideracion ? { generalConclusion: defaultConsideracion } : {}) },
+            update: counts
         });
-
-        await pdfCacheService.invalidateCache(inspectionId);
-
         return summary;
     }
 
@@ -679,12 +665,15 @@ class InspectionExecutionService {
     }
 
     _assertInspectionEditable(inspection, userRole, isMasterAdmin) {
-        if (!isMasterAdmin && userRole === 'inspector' && ['lista_revision', 'finalizada', 'cancelada'].includes(inspection.status)) {
+        if (['finalizada', 'cancelada'].includes(inspection.status)) {
+            throw new AppError('Una inspección cerrada no se puede editar', 400, 'INSPECTION_COMPLETED');
+        }
+        if (!isMasterAdmin && userRole === 'inspector' && inspection.status === 'lista_revision') {
             throw new AppError('La inspección ya no está disponible para edición del inspector', 400, 'INSPECTION_COMPLETED');
         }
     }
 
-    async _upsertMurosObservation(inspectionId, areaId, percentage, murosM2, totalM2) {
+    async _upsertMurosObservation(inspectionId, areaId, percentage, murosM2, totalM2, userId, tx) {
         const isExceeded = percentage > 12;
         const pctText = percentage.toFixed(1);
 
@@ -701,46 +690,27 @@ class InspectionExecutionService {
             ? 'Revisar la distribución espacial del inmueble. Evaluar si la proporción de muros y vanos es funcional o representa un déficit de superficie habitable. Considerar ajustes en la distribución de ambientes.'
             : null;
 
-        const existing = await prisma.inspecciones.inspectionObservation.findFirst({
+        const db = tx.inspectionObservation;
+        const current = await db.findFirst({
             where: {
                 inspectionId,
                 areaId,
-                title: 'Superficie de muros y vanos fuera de rango'
-            }
+                title: { in: ['Superficie de muros y vanos fuera de rango', 'Superficie de muros y vanos dentro de parámetros'] }
+            },
+            orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
         });
-
-        const existingLeve = await prisma.inspecciones.inspectionObservation.findFirst({
-            where: {
-                inspectionId,
-                areaId,
-                title: 'Superficie de muros y vanos dentro de parámetros'
-            }
-        });
-
-        const toDelete = isExceeded ? existingLeve : existing;
-        if (toDelete) {
-            await prisma.inspecciones.inspectionObservation.delete({ where: { id: toDelete.id } });
-        }
-
-        const upsertTitle = title;
-        const currentObs = isExceeded ? existing : existingLeve;
-
-        if (currentObs) {
-            await prisma.inspecciones.inspectionObservation.update({
-                where: { id: currentObs.id },
-                data: { description, severity, recommendation }
-            });
+        const fields = { title, description, severity, recommendation };
+        if (current) {
+            await db.update({ where: { id: current.id }, data: fields });
         } else {
-            await prisma.inspecciones.inspectionObservation.create({
+            await db.create({
                 data: {
+                    ...fields,
                     inspectionId,
                     areaId,
-                    title: upsertTitle,
-                    description,
-                    severity,
                     type: 'estructura',
-                    recommendation,
-                    status: 'activa'
+                    status: 'pendiente',
+                    createdBy: userId
                 }
             });
         }
@@ -748,7 +718,7 @@ class InspectionExecutionService {
 
     _buildExecutionStats(summary, areas, observations, photos) {
         return {
-            totalAreaM2: this._toNumber(summary.totalAreaM2),
+            totalAreaM2: this._roundToTwo(areas.reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0)),
             areasRegistered: areas.length,
             totalObservations: observations.length,
             criticalObservations: observations.filter(i => i.severity === 'critica').length,
@@ -756,7 +726,7 @@ class InspectionExecutionService {
             mediumObservations: observations.filter(i => i.severity === 'media').length,
             lightObservations: observations.filter(i => i.severity === 'leve').length,
             photosCount: photos.length,
-            reportStatus: summary.reportStatus
+            reportStatus: summary?.reportStatus || 'borrador'
         };
     }
 

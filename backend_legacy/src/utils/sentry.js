@@ -12,7 +12,11 @@ const initSentry = () => {
         dsn: process.env.SENTRY_DSN,
         environment: config.server.env,
         release: process.env.npm_package_version || '1.0.0',
-        tracesSampleRate: config.server.env === 'production' ? 0.2 : 1.0,
+        tracesSampler({ name, attributes }) {
+            const target = attributes?.['url.path'] || attributes?.['http.target'] || name || '';
+            if (/\/(?:auth\/google|public\/final-report)(?:\/|\?|$)/i.test(target)) return 0;
+            return config.server.env === 'production' ? 0.2 : 1.0;
+        },
         profilesSampleRate: config.server.env === 'production' ? 0.1 : 0,
         integrations: [
             Sentry.httpIntegration(),
@@ -21,6 +25,9 @@ const initSentry = () => {
         ],
         beforeSend(event) {
             if (config.server.env === 'test') {
+                return null;
+            }
+            if (/\/(?:auth\/google|public\/final-report)(?:\/|\?|$)/i.test(event.request?.url || '')) {
                 return null;
             }
             if (event.request?.headers?.authorization) {

@@ -10,8 +10,10 @@ const notificationService = {
         return response.data;
     },
 
-    async getUnreadCount(): Promise<number> {
-        const response = await apiClient.get<ApiResponse<{ unreadCount: number }>>('/notifications/unread-count');
+    async getUnreadCount(signal?: AbortSignal): Promise<number> {
+        const response = await apiClient.get<ApiResponse<{ unreadCount: number }>>('/notifications/unread-count', {
+            signal, timeout: 12000,
+        });
         return response.data.data?.unreadCount || 0;
     },
 
@@ -20,12 +22,14 @@ const notificationService = {
         if (!response.data.data) {
             throw new Error('No se pudo marcar la notificación como leída');
         }
+        window.dispatchEvent(new Event('curiel-notifications-read'));
 
         return response.data.data;
     },
 
     async markAllAsRead(): Promise<void> {
         await apiClient.put('/notifications/read-all');
+        window.dispatchEvent(new Event('curiel-notifications-read'));
     },
 
     async getPreferences(): Promise<NotificationPreference> {

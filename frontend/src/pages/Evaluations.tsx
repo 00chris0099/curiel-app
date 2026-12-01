@@ -3,9 +3,11 @@ import toast from 'react-hot-toast';
 import { Loader } from '../components/Loader';
 import { getApiErrorMessage } from '../api/axios';
 import evaluationService from '../services/evaluation.service';
+import { useAuthStore } from '../store/authStore';
 import type { Evaluation } from '../types';
 
 export const Evaluations = () => {
+    const canEdit = useAuthStore(({ user }) => Boolean(user?.isMasterAdmin || user?.role === 'supervisor' || user?.roles?.includes('supervisor')));
     const [isLoading, setIsLoading] = useState(true);
     const [evaluations, setEvaluations] = useState<Evaluation[]>([]);
     const [statusFilter, setStatusFilter] = useState('');
@@ -46,7 +48,7 @@ export const Evaluations = () => {
     const handleSend = async (id: string) => {
         try {
             await evaluationService.update(id, { status: 'enviada' });
-            toast.success('Evaluacion enviada');
+            toast.success('Envío de evaluación programado');
             loadEvaluations();
         } catch (error: unknown) {
             toast.error(getApiErrorMessage(error, 'Error al enviar evaluacion'));
@@ -146,7 +148,7 @@ export const Evaluations = () => {
                                     <tr key={ev.id} className="hover:bg-slate-50">
                                         <td className="px-4 py-3 font-medium text-slate-900 dark:text-slate-100">{ev.evaluatedUser?.fullName ?? '-'}</td>
                                         <td className="px-4 py-3 text-slate-600 dark:text-slate-400 text-xs">
-                                            {ev.weekStart} al {ev.weekEnd}
+                                            {ev.weekStart.slice(0, 10)} al {ev.weekEnd.slice(0, 10)}
                                         </td>
                                         <td className="px-4 py-3">
                                             <span className={`text-lg font-bold ${scoreColor(ev.compositeScore)}`}>
@@ -158,7 +160,7 @@ export const Evaluations = () => {
                                         <td className="px-4 py-3 text-slate-600 dark:text-slate-400">{ev.rejectionRate}%</td>
                                         <td className="px-4 py-3">{statusBadge(ev.status)}</td>
                                         <td className="px-4 py-3">
-                                            <div className="flex gap-2">
+                                            {canEdit && <div className="flex gap-2">
                                                 <button
                                                     onClick={() => startEdit(ev)}
                                                     className="text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900"
@@ -178,10 +180,10 @@ export const Evaluations = () => {
                                                         onClick={() => handleSend(ev.id)}
                                                         className="text-xs font-medium text-green-600 hover:text-green-800"
                                                     >
-                                                        Enviar
+                                                        Enviar por correo
                                                     </button>
                                                 )}
-                                            </div>
+                                            </div>}
                                         </td>
                                     </tr>
                                 ))}

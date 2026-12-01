@@ -504,6 +504,7 @@ describe('Evaluaciones - Supervisor', () => {
         expect(res.body.success).toBe(true);
         expect(res.body.data.evaluation).toHaveProperty('id');
         expect(res.body.data.evaluation.status).toBe('borrador');
+        expect(res.body.data.evaluation.notes).toBe('Evaluacion de prueba');
         createdEvaluationId = res.body.data.evaluation.id;
     });
 
@@ -583,6 +584,7 @@ describe('Evaluaciones - Supervisor', () => {
         expect(res.body.success).toBe(true);
         expect(Array.isArray(res.body.data)).toBe(true);
         expect(res.body).toHaveProperty('pagination');
+        expect(res.body.data.find(({ id }) => id === createdEvaluationId)?.evaluatedUser?.fullName).toBeTruthy();
     });
 
     it('GET /evaluations/:id - supervisor puede obtener evaluacion por ID', async () => {

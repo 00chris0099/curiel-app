@@ -49,7 +49,7 @@ export const Config = () => {
         const loadSignature = async () => {
             try {
                 const response = await apiClient.get('/admin/settings/signature');
-                setSignatureUrl(response.data?.data?.signatureUrl || null);
+                setSignatureUrl(response.data?.data?.url || null);
             } catch {
                 setSignatureUrl(null);
             }
@@ -103,7 +103,7 @@ export const Config = () => {
             const response = await apiClient.put('/admin/settings/signature', formData, {
                 headers: { 'Content-Type': 'multipart/form-data' }
             });
-            setSignatureUrl(response.data?.data?.signatureUrl || null);
+            setSignatureUrl(response.data?.data?.url || null);
             toast.success('Firma actualizada');
         } catch (error: unknown) {
             toast.error(getApiErrorMessage(error, 'Error al subir firma'));
@@ -206,7 +206,7 @@ export const Config = () => {
         },
         secret_tokens: {
             title: 'Secret Tokens',
-            description: 'Secretos para validar webhooks de n8n y servicios internos.',
+            description: 'Claves para integraciones autorizadas con la API.',
             icon: 'warning-circle' as const,
             prefix: 'sk_live_',
         },
@@ -371,7 +371,6 @@ export const Config = () => {
                                     </div>
                                 </div>
                                 <div className="flex items-center gap-1.5 shrink-0">
-                                    <button onClick={() => handleCopy(apiKey.key)} className="rounded px-2 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-100 dark:text-gray-400 dark:hover:bg-gray-800">Copiar</button>
                                     {apiKey.isActive && <button onClick={() => handleRevoke(apiKey.id)} className="rounded px-2 py-1.5 text-xs font-medium text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-900/20">Revocar</button>}
                                     <button onClick={() => handleDelete(apiKey.id)} className="rounded px-2 py-1.5 text-xs font-medium text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-900/20">Eliminar</button>
                                 </div>
@@ -387,7 +386,7 @@ export const Config = () => {
                     <div className="relative z-10 w-full max-w-md rounded-lg border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-800 dark:bg-gray-900">
                         <h2 className="text-lg font-bold text-gray-900 dark:text-white">Nueva {activeTab === 'secret_tokens' ? 'Secret Token' : 'API Key'}</h2>
                         <div className="mt-5 space-y-3">
-                            <div><label className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">Nombre</label><input type="text" className="input" placeholder="Ej: n8n-webhooks" value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} autoFocus /></div>
+                            <div><label className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">Nombre</label><input type="text" className="input" placeholder="Ej: integración interna" value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} autoFocus /></div>
                             <div><label className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">Descripcion</label><input type="text" className="input" placeholder="Para que se usa" value={formData.description} onChange={(e) => setFormData({ ...formData, description: e.target.value })} /></div>
                             <div><label className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">Expira</label><input type="datetime-local" className="input" value={formData.expiresAt} onChange={(e) => setFormData({ ...formData, expiresAt: e.target.value })} /><p className="mt-1 text-[11px] text-gray-400">Vacio = nunca expira</p></div>
                         </div>

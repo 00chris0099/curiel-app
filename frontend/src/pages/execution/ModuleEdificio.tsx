@@ -1,18 +1,23 @@
-import { memo, useRef, useState, type FormEvent, type ChangeEvent } from 'react';
+import { memo, useRef, useState, type ChangeEvent } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
 import type { InspectionExecutionData } from '../../types';
 import type { OfflineSyncItem } from '../../utils/offlineDb';
+import { useFieldDraft } from '../../hooks/useFieldDraft';
+import { photoGalleryAccept } from '../../utils/inspectionPhotoInput';
 
 type ModuleEdificioProps = {
+    accountId: string;
+    inspectionId?: string;
     photos: InspectionExecutionData['photos'];
     busyAction: string | null;
     canEdit: boolean;
     getEntitySyncState: (entityType: OfflineSyncItem['entityType'], entityId: string) => 'pending' | 'failed' | 'synced';
-    onUploadPhoto: (event: FormEvent<HTMLFormElement>, type: 'edificio' | 'plano', caption: string, file: File | null) => void;
+    onUploadPhoto: (type: 'edificio', caption: string, file: File) => Promise<boolean>;
     onDeletePhoto: (photoId: string) => void;
 };
 
 export const ModuleEdificio = memo(({
+    accountId, inspectionId,
     photos,
     busyAction,
     canEdit,
@@ -20,7 +25,10 @@ export const ModuleEdificio = memo(({
     onUploadPhoto,
     onDeletePhoto,
 }: ModuleEdificioProps) => {
-    const [caption, setCaption] = useState('');
+    const draft = useFieldDraft<{ caption: string; file?: File }>(accountId, inspectionId, 'inspection', 'caption-edificio');
+    const caption = draft.value?.caption ?? '';
+    const [isAttaching, setIsAttaching] = useState(false);
+    const attaching = useRef(false);
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const galleryInputRef = useRef<HTMLInputElement>(null);
     const cameraInputRef = useRef<HTMLInputElement>(null);
@@ -28,15 +36,23 @@ export const ModuleEdificio = memo(({
     const edificioPhotos = photos.filter((p) => p.type === 'edificio');
     const mainPhoto = edificioPhotos[0] || null;
 
+    const attach = async (selected: { caption: string; file: File }) => {
+        if (attaching.current) return;
+        attaching.current = true;
+        setIsAttaching(true);
+        try {
+            const current = draft.value;
+            if (await onUploadPhoto('edificio', selected.caption, selected.file) && current) await draft.clearIfCurrent(current);
+        } finally {
+            attaching.current = false;
+            setIsAttaching(false);
+        }
+    };
+
     const handleFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
-        if (!file) return;
-
-        // Fake form event for parent compatibility
-        const fakeEvent = { preventDefault: () => {} } as FormEvent<HTMLFormElement>;
-        onUploadPhoto(fakeEvent, 'edificio', caption, file);
-        setCaption('');
-        if (e.target) e.target.value = '';
+        e.target.value = '';
+        if (file && draft.ready && canEdit && !draft.value?.file) void attach({ caption, file });
     };
 
     const handleDelete = async (photoId: string) => {
@@ -48,14 +64,14 @@ export const ModuleEdificio = memo(({
         }
     };
 
-    const isUploading = busyAction === 'photo-edificio';
+    const isUploading = isAttaching || busyAction === 'photo-edificio';
 
     return (
         <div className="space-y-4">
             {mainPhoto ? (
                 <div className="relative overflow-hidden rounded-2xl border border-gray-200 dark:border-gray-700">
                     <img
-                        src={mainPhoto.url}
+                        src={mainPhoto.url || undefined}
                         alt="Foto del edificio"
                         className="h-48 w-full object-cover sm:h-64"
                     />
@@ -90,19 +106,32 @@ export const ModuleEdificio = memo(({
 
             {canEdit && (
                 <div className="space-y-3">
+                    {draft.status === 'error' && <p role="alert" className="text-sm text-red-700 dark:text-red-300">No se pudo guardar en este teléfono. Revisa el espacio antes de salir.</p>}
+                    {draft.value?.file && !isAttaching && (
+                        <div className="flex flex-wrap items-center gap-2 text-sm">
+                            <span>Foto sin adjuntar: {draft.value.file.name}</span>
+                            <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
+                                if (draft.value?.file) void attach({ caption, file: draft.value.file });
+                            }}>Reintentar guardar foto</button>
+                            <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
+                                if (window.confirm('¿Descartar la foto que todavía no adjuntaste?')) void draft.setValue({ caption });
+                            }}>Descartar borrador de foto</button>
+                        </div>
+                    )}
                     <input
                         type="text"
                         className="input w-full"
                         placeholder="Descripción u observaciones del edificio..."
                         value={caption}
-                        onChange={(e) => setCaption(e.target.value)}
+                        disabled={!draft.ready || Boolean(draft.value?.file) || isAttaching}
+                        onChange={(e) => { void draft.setValue({ caption: e.target.value }); }}
                     />
 
                     {/* Hidden inputs */}
                     <input
                         ref={galleryInputRef}
                         type="file"
-                        accept="image/*"
+                        accept={photoGalleryAccept}
                         className="hidden"
                         onChange={handleFileSelected}
                     />
@@ -120,7 +149,7 @@ export const ModuleEdificio = memo(({
                         <button
                             type="button"
                             onClick={() => galleryInputRef.current?.click()}
-                            disabled={isUploading}
+                            disabled={isUploading || !draft.ready || Boolean(draft.value?.file)}
                             className="btn btn-secondary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                         >
                             <CustomIcon name={isUploading ? 'sync' : 'image'} size="xs" tone="mist" spin={isUploading} />
@@ -130,7 +159,7 @@ export const ModuleEdificio = memo(({
                         <button
                             type="button"
                             onClick={() => cameraInputRef.current?.click()}
-                            disabled={isUploading}
+                            disabled={isUploading || !draft.ready || Boolean(draft.value?.file)}
                             className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                         >
                             <CustomIcon name={isUploading ? 'sync' : 'camera'} size="xs" tone="white" spin={isUploading} />

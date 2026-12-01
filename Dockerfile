@@ -1,32 +1,15 @@
-# Dockerfile para desplegar la app frontend (React + Vite) en EasyPanel.
-# EasyPanel requiere que exista un Dockerfile en la raíz del proyecto.
-
-# ----- Build stage -----
-FROM node:20-slim AS builder
+# Variante Docker para un contexto de build en la raíz del repositorio.
+FROM node:24-alpine AS builder
 WORKDIR /app
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
 
-# Copiar dependencias de frontend
-COPY frontend/package*.json ./frontend/
-
-# Instalar dependencias (legacy-peer-deps evita errores de peer deps en npm 10+)
-RUN cd frontend && npm install --legacy-peer-deps
-
-# Copiar el código de frontend y generar el build
-COPY frontend ./frontend
-RUN cd frontend && npm run build
-
-# ----- Runtime stage -----
-FROM node:20-slim AS runner
-WORKDIR /app
-
-# Servidor estático ligero
-RUN npm install -g serve
-
-# Copiar el build de frontend
-COPY --from=builder /app/frontend/dist ./dist
-
-# Puerto expuesto (EasyPanel define $PORT)
-ENV PORT=${PORT:-3000}
-EXPOSE 3000
-
-CMD ["sh", "-c", "serve -s dist -l tcp://0.0.0.0:${PORT}"]
+FROM nginx:stable-alpine
+COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf
+COPY frontend/docker-entrypoint.sh /docker-entrypoint.d/99-runtime-env.sh
+COPY --from=builder /app/dist /usr/share/nginx/html
+RUN chmod +x /docker-entrypoint.d/99-runtime-env.sh
+EXPOSE 80
+CMD ["nginx", "-g", "daemon off;"]

@@ -8,7 +8,7 @@ export const isAdminOrArchitect = (user: User | null | undefined) => {
 }
 
 export const canCreateInspection = (user: User | null | undefined) => {
-  return isAdminOrArchitect(user)
+  return isAdminOrArchitect(user) || user?.role === 'supervisor'
 }
 
 export const canManageUsers = (user: User | null | undefined) => {
@@ -28,7 +28,7 @@ export const canAccessInspectionExecution = (inspection: Inspection | null | und
 }
 
 export const canManageExecutionContent = (inspection: Inspection | null | undefined, user: User | null | undefined) => {
-  if (!inspection || !user) {
+  if (!inspection || !user || ['finalizada', 'cancelada'].includes(inspection.status)) {
     return false
   }
 
@@ -61,6 +61,6 @@ export const canGenerateInspectionReport = (inspection: Inspection | null | unde
     return true
   }
 
-  return isAssignedInspector(inspection, user)
+  return (user.role === 'supervisor' || isAssignedInspector(inspection, user))
     && inspectorReportStatuses.includes(inspection.status)
 }

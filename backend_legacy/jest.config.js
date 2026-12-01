@@ -1,5 +1,7 @@
 module.exports = {
     testEnvironment: 'node',
+    globalSetup: '<rootDir>/scripts/verify-test-database.js',
+    maxWorkers: 1,
     roots: ['<rootDir>/src'],
     testMatch: ['**/__tests__/**/*.test.js'],
     collectCoverage: false,

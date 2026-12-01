@@ -1,18 +1,14 @@
 const evaluationService = require('../services/evaluationService');
 const { asyncHandler } = require('../middlewares/errorHandler');
 const { createAuditLog } = require('../middlewares/auditLog');
-const { triggerN8nWebhook } = require('../utils/n8n');
-const { sendEmail } = require('../services/emailService');
-const { evaluationEmail } = require('../utils/emailTemplates');
-const { prisma } = require('../lib/databases');
-const logger = require('../utils/logger');
 
 const createEvaluation = asyncHandler(async (req, res) => {
     const evaluation = await evaluationService.generateWeeklyEvaluation(
         req.body.evaluatedUserId,
         req.body.weekStart,
         req.body.weekEnd,
-        req.userId
+        req.userId,
+        { notes: req.body.notes, actions: req.body.actions }
     );
 
     await createAuditLog(req.userId, 'create_evaluation', 'Evaluation', evaluation.id, {
@@ -20,35 +16,6 @@ const createEvaluation = asyncHandler(async (req, res) => {
         weekStart: evaluation.weekStart,
         weekEnd: evaluation.weekEnd
     });
-
-    triggerN8nWebhook('evaluationNotification', {
-        event: 'evaluation_created',
-        evaluation: {
-            id: evaluation.id,
-            evaluatedUserId: evaluation.evaluatedUserId,
-            weekStart: evaluation.weekStart,
-            weekEnd: evaluation.weekEnd,
-            compositeScore: evaluation.compositeScore
-        }
-    });
-
-    // Enviar email de evaluacion al evaluado
-    try {
-        const evaluatedUser = await prisma.auth.user.findUnique({
-            where: { id: evaluation.evaluatedUserId }
-        });
-        if (evaluatedUser) {
-            const { subject, html } = evaluationEmail(evaluatedUser, {
-                score: evaluation.compositeScore,
-                weekStart: evaluation.weekStart,
-                weekEnd: evaluation.weekEnd,
-                comment: evaluation.comment
-            });
-            await sendEmail({ to: evaluatedUser.email, subject, html });
-        }
-    } catch (emailError) {
-        logger.error('Error sending evaluation email', { error: emailError.message });
-    }
 
     res.status(201).json({
         success: true,
@@ -86,6 +53,7 @@ const getEvaluationById = asyncHandler(async (req, res) => {
 
 const updateEvaluation = asyncHandler(async (req, res) => {
     const evaluation = await evaluationService.updateEvaluation(req.params.id, req.body);
+    const deliveryQueued = req.body.status === 'enviada' && evaluation.status !== 'enviada';
 
     await createAuditLog(req.userId, 'update_evaluation', 'Evaluation', evaluation.id, {
         changes: req.body
@@ -93,8 +61,8 @@ const updateEvaluation = asyncHandler(async (req, res) => {
 
     res.json({
         success: true,
-        message: 'Evaluacion actualizada exitosamente',
-        data: { evaluation }
+        message: deliveryQueued ? 'Envío de evaluación programado' : 'Evaluacion actualizada exitosamente',
+        data: { evaluation, deliveryQueued }
     });
 });
 
@@ -113,17 +81,6 @@ const generateBulkEvaluations = asyncHandler(async (req, res) => {
         totalGenerated: results.filter(r => r.success).length
     });
 
-    const successfulCount = results.filter(r => r.success).length;
-    if (successfulCount > 0) {
-        triggerN8nWebhook('evaluationNotification', {
-            event: 'bulk_evaluations_generated',
-            weekStart,
-            weekEnd,
-            totalGenerated: successfulCount,
-            supervisorId: req.userId
-        });
-    }
-
     res.status(201).json({
         success: true,
         message: 'Evaluaciones generadas exitosamente',
@@ -131,8 +88,16 @@ const generateBulkEvaluations = asyncHandler(async (req, res) => {
     });
 });
 
+function rankingRange(query) {
+    if (query.weekStart && query.weekEnd) return query;
+    const weekEnd = new Date(Date.now() - 5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+    const monday = new Date(weekEnd);
+    monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+    return { weekStart: monday.toISOString().slice(0, 10), weekEnd };
+}
+
 const getInspectorRanking = asyncHandler(async (req, res) => {
-    const { weekStart, weekEnd } = req.query;
+    const { weekStart, weekEnd } = rankingRange(req.query);
 
     const ranking = await evaluationService.getInspectorRanking(weekStart, weekEnd);
 
@@ -143,7 +108,7 @@ const getInspectorRanking = asyncHandler(async (req, res) => {
 });
 
 const getArchitectRanking = asyncHandler(async (req, res) => {
-    const { weekStart, weekEnd } = req.query;
+    const { weekStart, weekEnd } = rankingRange(req.query);
 
     const ranking = await evaluationService.getArchitectRanking(weekStart, weekEnd);
 

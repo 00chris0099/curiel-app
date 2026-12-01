@@ -3,7 +3,6 @@ import apiClient from '../api/axios';
 export interface ApiKey {
     id: string;
     name: string;
-    key: string;
     keyPreview: string;
     type: 'api_key' | 'secret_token';
     prefix: string | null;

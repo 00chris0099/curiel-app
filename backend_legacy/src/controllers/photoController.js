@@ -1,7 +1,21 @@
 const { prisma } = require('../lib/databases');
-const { uploadToCloudinary, deleteFromCloudinary, uploadMultipleToCloudinary } = require('../utils/cloudinary');
+const { deleteFromCloudinary } = require('../utils/cloudinary');
+const { persistInspectionPhoto } = require('../services/inspectionPhotoStorage');
+const logger = require('../utils/logger');
+const { assertExecutionWrite } = require('../middlewares/inspectionPermissions');
 const { asyncHandler, AppError } = require('../middlewares/errorHandler');
 const { createAuditLog } = require('../middlewares/auditLog');
+const { assertExecutionRevision } = require('../middlewares/executionRevision');
+
+const editInspectionPhoto = (req, inspectionId, action) => prisma.media.$transaction(async tx => {
+    const locked = await tx.$queryRaw`SELECT id FROM inspections WHERE id = ${inspectionId}::uuid FOR UPDATE`;
+    if (!locked.length) throw new AppError('Inspección no encontrada', 404, 'INSPECTION_NOT_FOUND');
+    assertExecutionWrite(await tx.inspection.findUnique({ where: { id: inspectionId } }), req);
+    return action(tx);
+});
+
+const savePhoto = (req, inspectionId) => data =>
+    editInspectionPhoto(req, inspectionId, tx => tx.photo.create({ data }));
 
 const uploadInspectionPhoto = asyncHandler(async (req, res) => {
     const { inspectionId } = req.params;
@@ -11,17 +25,6 @@ const uploadInspectionPhoto = asyncHandler(async (req, res) => {
         throw new AppError('No se recibió archivo', 400, 'NO_FILE');
     }
 
-    const inspection = await prisma.inspecciones.inspection.findUnique({
-        where: { id: inspectionId }
-    });
-    if (!inspection) {
-        throw new AppError('Inspección no encontrada', 404, 'INSPECTION_NOT_FOUND');
-    }
-
-    if (!req.user.isMasterAdmin && req.userRole === 'inspector' && inspection.inspectorId !== req.userId) {
-        throw new AppError('No tienes permisos para subir fotos a esta inspección', 403, 'FORBIDDEN');
-    }
-
     if (checklistItemId) {
         const item = await prisma.admin.checklistItem.findUnique({ where: { id: checklistItemId } });
         if (!item) {
@@ -29,21 +32,18 @@ const uploadInspectionPhoto = asyncHandler(async (req, res) => {
         }
     }
 
-    const cloudinaryResult = await uploadToCloudinary(req.file, {
-        folder: `curiel/inspections/${inspectionId}`
-    });
-
-    const photo = await prisma.media.photo.create({
-        data: {
-            inspectionId,
-            checklistItemId: checklistItemId || null,
-            uploadedById: req.userId,
-            url: cloudinaryResult.secure_url,
-            publicId: cloudinaryResult.public_id,
-            caption: description || caption || null,
-            type: 'general'
-        }
-    });
+    const clientId = req.body.clientId;
+    if (clientId && (typeof clientId !== 'string' || clientId.length > 64)) {
+        throw new AppError('Identificador de carga inválido', 400, 'INVALID_UPLOAD_KEY');
+    }
+    const photo = await persistInspectionPhoto({
+        inspectionId,
+        checklistItemId: checklistItemId || null,
+        uploadedById: req.userId,
+        caption: description || caption || null,
+        type: 'general',
+        clientId: clientId || null
+    }, req.file, savePhoto(req, inspectionId));
 
     await createAuditLog(req.userId, 'upload_photo', 'Photo', photo.id, {
         inspectionId,
@@ -64,36 +64,14 @@ const uploadMultipleInspectionPhotos = asyncHandler(async (req, res) => {
         throw new AppError('No se proporcionaron imágenes', 400, 'NO_FILES');
     }
 
-    const inspection = await prisma.inspecciones.inspection.findUnique({
-        where: { id: inspectionId }
-    });
-    if (!inspection) {
-        throw new AppError('Inspección no encontrada', 404, 'INSPECTION_NOT_FOUND');
-    }
-
-    if (!req.user.isMasterAdmin && req.userRole === 'inspector' && inspection.inspectorId !== req.userId) {
-        throw new AppError('No tienes permisos para subir fotos a esta inspección', 403, 'FORBIDDEN');
-    }
-
-    const cloudinaryResults = await uploadMultipleToCloudinary(req.files, {
-        folder: `curiel/inspections/${inspectionId}`
-    });
-
-    await prisma.media.photo.createMany({
-        data: cloudinaryResults.map((result, index) => ({
+    const uploaded = await Promise.all(req.files.map((file) =>
+        persistInspectionPhoto({
             inspectionId,
             uploadedById: req.userId,
-            url: result.secure_url,
-            publicId: result.public_id,
             type: 'general'
-        }))
-    });
-
-    const photos = await prisma.media.photo.findMany({
-        where: { inspectionId },
-        orderBy: { createdAt: 'desc' },
-        take: cloudinaryResults.length
-    });
+        }, file, savePhoto(req, inspectionId))
+    ));
+    const photos = [...new Map(uploaded.map((photo) => [photo.id, photo])).values()];
 
     await createAuditLog(req.userId, 'upload_multiple_photos', 'Photo', null, {
         inspectionId,
@@ -122,13 +100,7 @@ const getInspectionPhotos = asyncHandler(async (req, res) => {
 });
 
 const getPhotoById = asyncHandler(async (req, res) => {
-    const photo = await prisma.media.photo.findUnique({
-        where: { id: req.params.id }
-    });
-
-    if (!photo) {
-        throw new AppError('Foto no encontrada', 404, 'PHOTO_NOT_FOUND');
-    }
+    const photo = req.photo;
 
     res.json({
         success: true,
@@ -139,22 +111,12 @@ const getPhotoById = asyncHandler(async (req, res) => {
 const updatePhoto = asyncHandler(async (req, res) => {
     const { description, caption } = req.body;
 
-    const photo = await prisma.media.photo.findUnique({
-        where: { id: req.params.id }
-    });
+    const photo = req.photo;
 
-    if (!photo) {
-        throw new AppError('Foto no encontrada', 404, 'PHOTO_NOT_FOUND');
-    }
-
-    if (photo.uploadedById !== req.userId && !(req.userRole === 'admin' || req.user.isMasterAdmin)) {
-        throw new AppError('No tienes permisos para editar esta foto', 403, 'FORBIDDEN');
-    }
-
-    const updated = await prisma.media.photo.update({
+    const updated = await editInspectionPhoto(req, photo.inspectionId, tx => tx.photo.update({
         where: { id: req.params.id },
         data: { caption: description || caption || null }
-    });
+    }));
 
     await createAuditLog(req.userId, 'update_photo', 'Photo', photo.id, {
         caption: updated.caption
@@ -168,23 +130,20 @@ const updatePhoto = asyncHandler(async (req, res) => {
 });
 
 const deletePhoto = asyncHandler(async (req, res) => {
-    const photo = await prisma.media.photo.findUnique({
-        where: { id: req.params.id }
+    const photo = await editInspectionPhoto(req, req.photo.inspectionId, async tx => {
+        const current = await tx.photo.findUnique({ where: { id: req.params.id } });
+        if (!current) throw new AppError('Foto no encontrada', 404, 'PHOTO_NOT_FOUND');
+        assertExecutionRevision(current, req.query.expectedUpdatedAt);
+        return tx.photo.delete({ where: { id: current.id } });
     });
-
-    if (!photo) {
-        throw new AppError('Foto no encontrada', 404, 'PHOTO_NOT_FOUND');
-    }
-
-    if (photo.uploadedById !== req.userId && !(req.userRole === 'admin' || req.user.isMasterAdmin)) {
-        throw new AppError('No tienes permisos para eliminar esta foto', 403, 'FORBIDDEN');
-    }
-
     if (photo.publicId) {
-        await deleteFromCloudinary(photo.publicId);
+        try {
+            const stillUsed = await prisma.media.photo.count({ where: { OR: [{ publicId: photo.publicId }, { url: photo.url }] } });
+            if (!stillUsed) await deleteFromCloudinary(photo.publicId);
+        } catch (error) {
+            logger.warn('La foto salió de la inspección; no se pudo limpiar su archivo externo', { photoId: photo.id, code: error.code });
+        }
     }
-
-    await prisma.media.photo.delete({ where: { id: req.params.id } });
 
     await createAuditLog(req.userId, 'delete_photo', 'Photo', photo.id, {
         inspectionId: photo.inspectionId

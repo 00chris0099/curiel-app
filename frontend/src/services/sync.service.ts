@@ -1,171 +1,333 @@
+import axios from 'axios'
+import { getApiErrorMessage, isNetworkError } from '../api/axios'
+import { assertSessionCurrent, currentSession } from '../auth/sessionIdentity'
+import authService from './auth.service'
 import inspectionService from './inspection.service'
+import { areaFields, observationFields, photoFields } from '../utils/offlineEdits'
+import { hasUnsavedPhotos } from '../utils/unsavedPhotos'
 import {
-  getPendingQueueItems,
-  getServerIdForLocalId,
-  removeSyncQueueItem,
-  setLocalIdMapping,
-  updateSyncQueueItem,
-  type OfflineSyncItem,
+    acknowledgeSyncItem,
+    getPendingQueueItems,
+    getServerIdForLocalId,
+    getUnsubmittedFieldDrafts,
+    isCompletionItem,
+    discardSyncQueueItem,
+    updateSyncQueueItem,
+    type OfflineSyncItem,
+    type SyncReceipt,
 } from '../utils/offlineDb'
 
-const resolveId = async (value?: string) => {
-  if (!value) return value
-  if (!value.startsWith('local-')) return value
-  return (await getServerIdForLocalId(value)) || value
+class OfflineReviewRequired extends Error {
+    readonly code = 'OFFLINE_REVIEW_REQUIRED'
 }
 
-const toFile = (blob: Blob, name?: string, type?: string) => {
-  return new File([blob], name || 'offline-photo.jpg', { type: type || blob.type || 'image/jpeg' })
+const resolveId = async (accountId: string, id?: string) => {
+    if (!id?.startsWith('local-')) return id
+    const serverId = await getServerIdForLocalId(accountId, id)
+    if (!serverId) throw new Error('La entidad asociada aún no se ha sincronizado')
+    return serverId
 }
 
-const syncQueueItem = async (item: OfflineSyncItem) => {
-  await updateSyncQueueItem(item.id, { syncStatus: 'pending', errorMessage: null })
+export const needsOfflineReview = (item: OfflineSyncItem) =>
+    item.errorCode === 'EXECUTION_EDIT_CONFLICT' || item.errorCode === 'OFFLINE_REVIEW_REQUIRED'
 
-  switch (item.entityType) {
-    case 'area': {
-      if (item.action === 'create') {
-        const response = await inspectionService.createExecutionArea(item.inspectionId, item.data)
-        await setLocalIdMapping(item.clientId, response.area.id)
-      }
-
-      if (item.action === 'update') {
-        const targetId = await resolveId(item.targetId)
-        if (!targetId || targetId.startsWith('local-')) {
-          throw new Error('No se pudo resolver el área local para sincronizar')
-        }
-        await inspectionService.updateExecutionArea(item.inspectionId, targetId, item.data)
-      }
-
-      if (item.action === 'delete') {
-        const targetId = await resolveId(item.targetId)
-        if (!targetId || targetId.startsWith('local-')) {
-          await removeSyncQueueItem(item.id)
-          return
-        }
-        await inspectionService.deleteExecutionArea(item.inspectionId, targetId)
-      }
-      break
-    }
-    case 'observation': {
-      if (item.action === 'create') {
-        const areaId = await resolveId(item.data.areaId)
-        if (!areaId || areaId.startsWith('local-')) {
-          throw new Error('El área asociada todavía no se sincroniza')
-        }
-        const response = await inspectionService.createExecutionObservation(item.inspectionId, {
-          ...item.data,
-          areaId,
-        })
-        await setLocalIdMapping(item.clientId, response.observation.id)
-      }
-
-      if (item.action === 'update') {
-        const targetId = await resolveId(item.targetId)
-        if (!targetId || targetId.startsWith('local-')) {
-          throw new Error('No se pudo resolver la observación local para sincronizar')
-        }
-        const nextAreaId = item.data.areaId ? await resolveId(item.data.areaId) : undefined
-        await inspectionService.updateExecutionObservation(item.inspectionId, targetId, {
-          ...item.data,
-          areaId: nextAreaId,
-        })
-      }
-
-      if (item.action === 'delete') {
-        const targetId = await resolveId(item.targetId)
-        if (!targetId || targetId.startsWith('local-')) {
-          await removeSyncQueueItem(item.id)
-          return
-        }
-        await inspectionService.deleteExecutionObservation(item.inspectionId, targetId)
-      }
-      break
-    }
-    case 'photo': {
-      if (item.action === 'create') {
-        const areaId = item.data.areaId ? await resolveId(item.data.areaId) : undefined
-        const observationId = item.data.observationId ? await resolveId(item.data.observationId) : undefined
-        const file = item.file ? toFile(item.file, item.fileName, item.fileType) : undefined
-        const response = await inspectionService.createExecutionPhoto(item.inspectionId, {
-          ...item.data,
-          areaId,
-          observationId,
-          clientId: item.clientId,
-        }, file)
-        await setLocalIdMapping(item.clientId, response.photo.id)
-      }
-      break
-    }
-    case 'summary': {
-      await inspectionService.updateExecutionSummary(item.inspectionId, item.data)
-      break
-    }
-    case 'status': {
-      await inspectionService.updateStatus(item.inspectionId, item.data)
-      break
-    }
-  }
-
-  await updateSyncQueueItem(item.id, { syncStatus: 'synced', errorMessage: null })
-  await removeSyncQueueItem(item.id)
+type ConflictValue = string | number | boolean | null
+export type OfflineConflictReview = {
+    item: OfflineSyncItem
+    fields: { key: string; server: ConflictValue; proposed: ConflictValue }[]
+    expected: Record<string, ConflictValue>
+    expectedUpdatedAt?: string
 }
 
-const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-
-// Mutex simple: evita que dos corridas de sync procesen la misma cola en paralelo
-// (causa de duplicados de fotos cuando la sincronización se dispara dos veces).
-let syncInFlight = false
-
-const syncPendingInspectionChanges = async (
-    inspectionId?: string,
-    forceSync = true
-) => {
-    if (!forceSync) {
-        return []
+async function getConflictReview(accountId: string, item: OfflineSyncItem): Promise<OfflineConflictReview> {
+    const session = currentSession()
+    assertSessionCurrent(session)
+    if (authService.getCurrentUser()?.id !== accountId || !needsOfflineReview(item)) {
+        throw new Error('Ese cambio ya no requiere revisión en esta sesión.')
     }
-
-    if (syncInFlight) {
-        return []
+    if (item.action !== 'update' && item.action !== 'delete' && item.entityType !== 'summary') {
+        throw new Error('Este envío no se puede combinar aquí. Cancela solo la solicitud de envío para conservar sus notas.')
     }
-    syncInFlight = true
+    const latest = await inspectionService.getExecution(item.inspectionId)
+    assertSessionCurrent(session)
+    let before: object
+    let expectedUpdatedAt: string | undefined
+    if (item.entityType === 'summary') {
+        before = {
+            generalConclusion: latest.summary?.generalConclusion ?? null,
+            finalRecommendations: latest.summary?.finalRecommendations ?? null,
+            metricNotes: latest.summary?.metricNotes ?? null,
+            reportStatus: latest.summary?.reportStatus ?? 'borrador',
+        }
+    } else {
+        const target = await resolveId(accountId, item.targetId)
+        if (item.entityType === 'area') {
+            const area = latest.areas.find(value => value.id === target)
+            if (!area) throw new Error('El área ya no existe en el servidor. El cambio local se conserva.')
+            before = areaFields(area)
+            expectedUpdatedAt = area.updatedAt
+        } else if (item.entityType === 'observation') {
+            const observation = latest.observations.find(value => value.id === target)
+            if (!observation) throw new Error('La observación ya no existe en el servidor. Tu texto sigue guardado aquí.')
+            before = observationFields(observation)
+            expectedUpdatedAt = observation.updatedAt
+        } else {
+            const photo = latest.photos.find(value => value.id === target)
+            if (!photo) throw new Error('La foto ya no está en el servidor. El cambio local se conserva.')
+            before = photoFields(photo)
+            expectedUpdatedAt = photo.updatedAt
+        }
+    }
+    const current = before as Record<string, ConflictValue>
+    if (item.action === 'delete') {
+        if (!expectedUpdatedAt) throw new Error('No hay una versión verificable. La eliminación sigue pendiente.')
+        return {
+            item, expectedUpdatedAt, expected: {},
+            fields: Object.entries(current).map(([key, server]) => ({ key, server: server ?? null, proposed: null })),
+        }
+    }
+    const fields = Object.entries(item.data)
+        .filter(([key, value]) => key in current && value !== undefined)
+        .map(([key, value]) => ({ key, server: current[key] ?? null, proposed: (value ?? null) as ConflictValue }))
+    return { item, fields, expected: Object.fromEntries(fields.map(({ key, server }) => [key, server])) }
+}
 
-    try {
-        return await runSync(inspectionId)
-    } finally {
-        syncInFlight = false
+async function sendItem(accountId: string, item: OfflineSyncItem, assertActive: () => void): Promise<SyncReceipt> {
+    const send = <T>(request: () => Promise<T>) => { assertActive(); return request() }
+    const id = item.inspectionId
+    const deleteVersion = () => {
+        if (item.action !== 'delete' || !item.expectedUpdatedAt) {
+            throw new OfflineReviewRequired('No se borró este registro. Compáralo con la versión del servidor para confirmar la eliminación.')
+        }
+        return item.expectedUpdatedAt
+    }
+    switch (item.entityType) {
+        case 'area': {
+            if (item.action === 'create') {
+                return send(() => inspectionService.createExecutionArea(id, { ...item.data, syncKey: item.data.syncKey || item.clientId }))
+            }
+            const target = (await resolveId(accountId, item.targetId))!
+            if (item.action === 'update') {
+                if (!item.data.expected) throw new OfflineReviewRequired('Este cambio previo a la actualización se guardó sin una versión de referencia. Compáralo antes de enviarlo.')
+                return send(() => inspectionService.updateExecutionArea(id, target, item.data))
+            }
+            const expected = deleteVersion()
+            const { summary } = await send(() => inspectionService.deleteExecutionArea(id, target, expected))
+            return { deletedId: target, summary }
+        }
+        case 'observation': {
+            if (item.action !== 'delete' && item.data.areaId === 'metrico') {
+                return send(() => inspectionService.updateExecutionSummary(id, { metricNotes: item.data.description || null }))
+            }
+            if (item.action === 'create') {
+                const areaId = await resolveId(accountId, item.data.areaId)
+                if (!areaId) throw new Error('Selecciona un área para la observación')
+                return send(() => inspectionService.createExecutionObservation(id, { ...item.data, areaId, syncKey: item.clientId }))
+            }
+            const target = (await resolveId(accountId, item.targetId))!
+            if (item.action === 'update') {
+                if (!item.data.expected) throw new OfflineReviewRequired('Esta observación pendiente necesita compararse con la versión actual antes de enviarse.')
+                const areaId = await resolveId(accountId, item.data.areaId)
+                const expectedAreaId = await resolveId(accountId, item.data.expected.areaId)
+                return send(() => inspectionService.updateExecutionObservation(id, target, {
+                    ...item.data, areaId, expected: { ...item.data.expected, areaId: expectedAreaId },
+                }))
+            }
+            const expected = deleteVersion()
+            const { summary } = await send(() => inspectionService.deleteExecutionObservation(id, target, expected))
+            return { deletedId: target, summary }
+        }
+        case 'photo': {
+            if (item.action === 'create') {
+                const [areaId, observationId] = await Promise.all([
+                    resolveId(accountId, item.data.areaId), resolveId(accountId, item.data.observationId),
+                ])
+                if (item.data.type === 'observacion' && !observationId) {
+                    throw new Error('Selecciona una observación para esta foto')
+                }
+                if (item.data.type === 'area' && !areaId && !observationId) {
+                    throw new Error('Selecciona el área a la que pertenece esta foto')
+                }
+                const file = item.file
+                    ? new File([item.file], item.fileName || 'offline-photo.jpg', {
+                        type: item.fileType || item.file.type || 'image/jpeg',
+                    })
+                    : undefined
+                return send(() => inspectionService.createExecutionPhoto(id, { ...item.data, areaId, observationId, clientId: item.clientId }, file))
+            }
+            const target = (await resolveId(accountId, item.targetId))!
+            if (item.action === 'update') {
+                return { photo: await send(() => inspectionService.updateExecutionPhoto(id, target, item.data)) }
+            }
+            const expected = deleteVersion()
+            await send(() => inspectionService.deletePhoto(target, expected))
+            return { deletedId: target }
+        }
+        case 'summary':
+            return send(() => inspectionService.updateExecutionSummary(id, item.data))
+        case 'status':
+            return item.data.status === 'lista_revision'
+                ? send(() => inspectionService.completeExecution(id))
+                : { inspection: await send(() => inspectionService.updateStatus(id, item.data)) }
+        case 'completion':
+            return send(() => inspectionService.completeExecution(id, item.data))
     }
 }
 
-const runSync = async (inspectionId?: string) => {
-    const queue = await getPendingQueueItems(inspectionId)
-    const order = ['area', 'observation', 'photo', 'summary', 'status']
-    const sortedQueue = [...queue].sort((left, right) => {
-        const typeDiff = order.indexOf(left.entityType) - order.indexOf(right.entityType)
-        if (typeDiff !== 0) return typeDiff
-        return new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime()
-    })
+type SyncResult = { id: string; success: boolean; message?: string }
 
-    const results: Array<{ id: string; success: boolean; message?: string }> = []
+function rank(item: OfflineSyncItem) {
+    if (item.entityType === 'area') return item.action === 'delete' ? 5 : 0
+    if (item.entityType === 'observation') return item.action === 'delete' ? 4 : item.data.areaId === 'metrico' ? 6 : 1
+    if (item.entityType === 'photo') return item.action === 'delete' ? 3 : 2
+    if (item.entityType === 'summary') return 6
+    return 7
+}
 
-    for (let i = 0; i < sortedQueue.length; i++) {
-        const item = sortedQueue[i]
-        try {
-            await syncQueueItem(item)
-            results.push({ id: item.id, success: true })
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'Error al sincronizar'
-            await updateSyncQueueItem(item.id, { syncStatus: 'failed', errorMessage: message })
-            results.push({ id: item.id, success: false, message })
-        }
-
-        if (i < sortedQueue.length - 1) {
-            await delay(150)
-        }
+function linkedTo(item: OfflineSyncItem, prior: OfflineSyncItem) {
+    if (item.inspectionId !== prior.inspectionId) return false
+    const subject = 'targetId' in prior ? prior.targetId : 'clientId' in prior ? prior.clientId : undefined
+    if ('targetId' in item && item.targetId === subject && item.entityType === prior.entityType) return true
+    const references = (change: OfflineSyncItem) => 'data' in change ? change.data : {}
+    const data = references(item)
+    const priorData = references(prior)
+    if (prior.action === 'create' && subject) {
+        if (prior.entityType === 'area' && 'areaId' in data && data.areaId === subject) return true
+        if (prior.entityType === 'observation' && 'observationId' in data && data.observationId === subject) return true
     }
+    if (item.action === 'delete') {
+        if (item.entityType === 'area' && 'areaId' in priorData && priorData.areaId === item.targetId) return true
+        if (item.entityType === 'observation' && 'observationId' in priorData && priorData.observationId === item.targetId) return true
+    }
+    return rank(item) === 6 && rank(prior) === 6
+}
 
+const missingDeleteCode = { area: 'AREA_NOT_FOUND', observation: 'OBSERVATION_NOT_FOUND', photo: 'PHOTO_NOT_FOUND' }
+
+let localLock: Promise<unknown> = Promise.resolve()
+
+function withSyncLock<T>(accountId: string, action: (assertActive: () => void) => Promise<T>): Promise<T> {
+    const session = currentSession()
+    const assertActive = () => {
+        assertSessionCurrent(session)
+        if (!accountId || authService.getCurrentUser()?.id !== accountId) throw new Error('La cuenta cambió durante la sincronización')
+    }
+    const guarded = () => { assertActive(); return action(assertActive) }
+    // Web Locks also serializes tabs. The fallback serializes consumers in this tab.
+    const run = async (): Promise<T> => {
+        if (globalThis.navigator?.locks) return await navigator.locks.request(`curiel-inspection-sync:${accountId}`, guarded)
+        return guarded()
+    }
+    const task = localLock.then(run, run)
+    localLock = task.catch(() => undefined)
+    return task
+}
+
+async function runSync(accountId: string, assertActive: () => void, inspectionId?: string, automatic = false): Promise<SyncResult[]> {
+    const results: SyncResult[] = []
+    const deferred = new Set<string>()
+    const pausedInspections = new Set<string>()
+    for (;;) {
+        assertActive()
+        const queue = await getPendingQueueItems(accountId, inspectionId)
+        if (!queue.length) break
+        let progressed = false
+        const ordered = queue.sort((left, right) => rank(left) - rank(right))
+        const waiting: OfflineSyncItem[] = []
+        for (const item of ordered) {
+            if (pausedInspections.has(item.inspectionId) || deferred.has(item.id) || waiting.some(prior => linkedTo(item, prior))) {
+                waiting.push(item)
+                continue
+            }
+            if (needsOfflineReview(item)
+                || (automatic && item.syncStatus === 'failed' && (!item.nextRetryAt || item.nextRetryAt > Date.now()))) {
+                waiting.push(item)
+                continue
+            }
+            if (isCompletionItem(item)) {
+                const pending = await getPendingQueueItems(accountId, item.inspectionId)
+                if (pending.some((change) => !isCompletionItem(change)) || hasUnsavedPhotos(accountId, item.inspectionId)) continue
+            }
+            try {
+                if (isCompletionItem(item)) {
+                    const drafts = await getUnsubmittedFieldDrafts(accountId, item.inspectionId)
+                    if (drafts.length) throw new Error('Hay borradores guardados que todavía no se han adjuntado: ' + drafts.join(', ') + '.')
+                    if (hasUnsavedPhotos(accountId, item.inspectionId)) continue
+                }
+                const receipt = await sendItem(accountId, item, assertActive)
+                assertActive()
+                await acknowledgeSyncItem(accountId, item, receipt)
+                progressed = true
+                results.push({ id: item.id, success: true })
+            } catch (error) {
+                assertActive()
+                if (item.action === 'delete' && axios.isAxiosError(error) && error.response?.status === 404
+                    && error.response.data?.error?.code === missingDeleteCode[item.entityType]) {
+                    await acknowledgeSyncItem(accountId, item, { deletedId: await resolveId(accountId, item.targetId) })
+                    progressed = true
+                    results.push({ id: item.id, success: true })
+                    continue
+                }
+                if (isCompletionItem(item) && item.entityType === 'status' && axios.isAxiosError(error) &&
+                    ['INSPECTION_COMPLETED', 'INVALID_COMPLETION_STATUS'].includes(error.response?.data?.error?.code)) {
+                    const current = await inspectionService.getExecution(item.inspectionId).catch(() => null)
+                    if (current && ['lista_revision', 'finalizada'].includes(current.inspection.status)) {
+                        await acknowledgeSyncItem(accountId, item, current)
+                        progressed = true
+                        results.push({ id: item.id, success: true })
+                        continue
+                    }
+                }
+                const message = getApiErrorMessage(error, 'Error al sincronizar')
+                const status = axios.isAxiosError(error) ? error.response?.status : undefined
+                const transient = isNetworkError(error) || status === 408 || status === 429 || (status ?? 0) >= 500
+                const code = error instanceof OfflineReviewRequired ? error.code
+                    : axios.isAxiosError(error) ? error.response?.data?.error?.code : undefined
+                const attempts = (item.attempts ?? 0) + 1
+                await updateSyncQueueItem(accountId, item.id, {
+                    syncStatus: 'failed', errorMessage: message, errorCode: typeof code === 'string' ? code : null,
+                    attempts, nextRetryAt: transient ? Date.now() + Math.min(120_000, 2000 * 2 ** Math.min(attempts, 6)) : undefined,
+                })
+                waiting.push(item)
+                deferred.add(item.id)
+                if (transient || status === 401 || status === 403) pausedInspections.add(item.inspectionId)
+                results.push({ id: item.id, success: false, message })
+            }
+        }
+        if (!progressed) break
+    }
     return results
 }
 
 export default {
-  syncPendingInspectionChanges,
+    syncPendingInspectionChanges: (accountId: string, inspectionId?: string, forceSync = true, automatic = false) =>
+        forceSync ? withSyncLock(accountId, (assertActive) => runSync(accountId, assertActive, inspectionId, automatic)) : Promise.resolve([]),
+    getConflictReview,
+    confirmConflictReview: (accountId: string, review: OfflineConflictReview) =>
+        withSyncLock(accountId, async () => {
+            const item = (await getPendingQueueItems(accountId, review.item.inspectionId)).find(value => value.id === review.item.id)
+            if (!item || item.updatedAt !== review.item.updatedAt || !needsOfflineReview(item)) {
+                throw new Error('El cambio pendiente varió. Vuelve a compararlo antes de confirmar.')
+            }
+            if (item.action === 'delete' && !review.expectedUpdatedAt) throw new Error('No se pudo verificar la versión del registro.')
+            if (item.action !== 'delete' && item.action !== 'update' && item.entityType !== 'summary') throw new Error('El cambio no admite una nueva base.')
+            const patch = item.action === 'delete' ? { expectedUpdatedAt: review.expectedUpdatedAt }
+                : { data: { ...item.data, expected: review.expected } }
+            await updateSyncQueueItem(accountId, item.id, {
+                ...item, ...patch, syncStatus: 'pending', errorCode: null, errorMessage: null, nextRetryAt: undefined,
+            } as Partial<OfflineSyncItem>)
+        }),
+    discardChange: (accountId: string, id: string) => withSyncLock(accountId, () => discardSyncQueueItem(accountId, id)),
+    afterInspectionSync: <T>(accountId: string, inspectionId: string, action: () => Promise<T>) =>
+        withSyncLock(accountId, async (assertActive) => {
+            if (hasUnsavedPhotos(accountId, inspectionId)) throw new Error('Resuelve las fotos que todavía no se han guardado antes de enviar.')
+            const drafts = await getUnsubmittedFieldDrafts(accountId, inspectionId)
+            if (drafts.length) throw new Error('Guarda o adjunta los borradores antes de enviar: ' + drafts.join(', ') + '.')
+            await runSync(accountId, assertActive, inspectionId)
+            if ((await getPendingQueueItems(accountId, inspectionId)).length > 0 || hasUnsavedPhotos(accountId, inspectionId)) {
+                throw new Error('Todavía hay cambios que deben sincronizarse antes de cerrar la inspección')
+            }
+            assertActive()
+            return action()
+        }),
 }

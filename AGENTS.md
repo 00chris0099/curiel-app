@@ -4,7 +4,7 @@
 - This repo has three active apps: `frontend/`, `backend_legacy/`, and `mobile/`.
 - There is no root `package.json` or workspace runner; run commands per package.
 - Several docs still say `backend/`, but the real backend path in this repo is `backend_legacy/`.
-- `n8n-workflows/` contains automation JSON and docs, not runtime app code.
+- Scheduled work is implemented in `backend_legacy/src/cron/` and `backend_legacy/src/services/`.
 - No Cursor rules or Copilot instructions were found in `.cursor/rules/`, `.cursorrules`, or `.github/copilot-instructions.md`.
 
 ## Working assumptions for agents
@@ -91,7 +91,7 @@ npx --prefix backend_legacy jest path/to/file.test.js -t "name of test" --runInB
 ### Frontend
 - Stack: React 19, TypeScript, Vite, Tailwind CSS, Zustand, Axios, React Router.
 - `frontend/src/api/axios.ts` owns Axios setup and auth token injection.
-- Frontend talks to n8n webhooks directly; there is no local Vite proxy.
+- Frontend calls the CURIEL API directly; there is no local Vite proxy.
 - `frontend/src/services/*.service.ts` contains API-facing logic.
 - `frontend/src/store/*Store.ts` contains Zustand state.
 - Shared frontend domain types live in `frontend/src/types/index.ts`.

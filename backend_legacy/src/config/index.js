@@ -1,4 +1,4 @@
-require('dotenv').config();
+if (process.env.NODE_ENV !== 'test') require('dotenv').config();
 
 const DEFAULT_CORS_ORIGINS = [
   'http://localhost:19006',
@@ -68,9 +68,11 @@ module.exports = {
         console.warn('JWT_SECRET not set. Using insecure default for development only.');
         return 'dev-only-insecure-secret-do-not-use-in-production';
       }
+      if (process.env.NODE_ENV === 'production' && (Buffer.byteLength(process.env.JWT_SECRET) < 32 || /^CHANGE_ME/i.test(process.env.JWT_SECRET))) {
+        throw new Error('JWT_SECRET debe ser un secreto aleatorio de al menos 32 bytes en producción');
+      }
       return process.env.JWT_SECRET;
     })(),
-    expiresIn: process.env.JWT_EXPIRES_IN || '7d',
     refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '30d'
   },
 
@@ -94,16 +96,6 @@ module.exports = {
       email: process.env.FROM_EMAIL || 'noreply@curiel.com',
       name: process.env.FROM_NAME || 'CURIEL Inspecciones'
     }
-  },
-
-  // n8n Webhooks
-  n8n: {
-    inspectionCompleted: process.env.N8N_WEBHOOK_INSPECTION_COMPLETED,
-    userNotification: process.env.N8N_WEBHOOK_USER_NOTIFICATION,
-    auditLog: process.env.N8N_WEBHOOK_AUDIT_LOG,
-    evaluationNotification: process.env.N8N_WEBHOOK_EVALUATION_NOTIFICATION,
-    pushNotification: process.env.N8N_WEBHOOK_PUSH_NOTIFICATION,
-    secretToken: process.env.N8N_SECRET_TOKEN
   },
 
   // Upload
@@ -142,9 +134,6 @@ module.exports = {
     frontend: process.env.FRONTEND_URL || 'http://localhost:3000',
     backend: process.env.BACKEND_URL || 'http://localhost:4000'
   },
-
-  // Internal API Key (para n8n cron jobs)
-  internalApiKey: process.env.INTERNAL_API_KEY || null,
 
   // Google Docs
   googleDocs: {

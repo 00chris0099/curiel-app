@@ -13,6 +13,13 @@ jobs:
     defaults:
       run:
         working-directory: backend_legacy
+    env:
+      NODE_ENV: test
+      PORT: 4000
+      DATABASE_URL: postgresql://postgres:postgres123@127.0.0.1:5432/curiel_test
+      DATABASE_SSL: "false"
+      JWT_SECRET: ci-test-secret-for-github-actions-minimum-32-bytes
+      PUPPETEER_SKIP_DOWNLOAD: "true"
 
     services:
       postgres:
@@ -20,7 +27,7 @@ jobs:
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres123
-          POSTGRES_DB: curiel_db
+          POSTGRES_DB: curiel_test
         ports:
           - 5432:5432
         options: >-
@@ -35,24 +42,21 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: backend_legacy/package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify server starts
-        run: timeout 10 node src/server.js || true
-        env:
-          NODE_ENV: test
-          PORT: 4000
-          DB_HOST: localhost
-          DB_PORT: 5432
-          DB_NAME: curiel_db
-          DB_USER: postgres
-          DB_PASSWORD: postgres123
-          JWT_SECRET: ci-test-secret-for-github-actions-minimum-32-bytes
+      - name: Validate schema and generate Prisma Client
+        run: |
+          npx prisma validate
+          npx prisma generate
+          npm run migrate:all
+
+      - name: Verify server starts and reports a healthy database
+        run: node scripts/check-start.js
 
   frontend-build:
     name: Frontend Build
@@ -67,19 +71,17 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
           cache-dependency-path: frontend/package-lock.json
 
       - name: Install dependencies
         run: npm ci
 
-      - name: TypeScript check
-        run: npx tsc -b
-        env:
-          VITE_API_URL: http://localhost:4000/api/v1
-
       - name: Build
         run: npm run build
         env:
           VITE_API_URL: http://localhost:4000/api/v1
+
+      - name: Check offline shell and precache budget
+        run: node scripts/check-pwa.mjs

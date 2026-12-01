@@ -12,6 +12,7 @@ export const ForgotPassword = () => {
 
     const handleSubmit = async (e: FormEvent) => {
         e.preventDefault();
+        if (isLoading) return;
 
         if (!email.trim()) {
             toast.error('Ingresa tu email');
@@ -20,7 +21,7 @@ export const ForgotPassword = () => {
 
         setIsLoading(true);
         try {
-            await apiClient.post('/auth/forgot-password', { email: email.trim() });
+            await apiClient.post('/auth/forgot-password', { email: email.trim().toLowerCase() });
             setSent(true);
             toast.success('Si el email esta registrado, recibiras un enlace');
         } catch (error: unknown) {
@@ -41,7 +42,7 @@ export const ForgotPassword = () => {
                             </div>
                         </div>
                         <div>
-                            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Email enviado</h1>
+                            <h1 className="text-2xl font-bold text-slate-900 dark:text-slate-100">Solicitud recibida</h1>
                             <p className="mt-3 text-slate-600 dark:text-slate-400">
                                 Si el email <strong>{email}</strong> esta registrado en nuestro sistema, recibiras un enlace para restablecer tu contrasena.
                             </p>
@@ -75,9 +76,12 @@ export const ForgotPassword = () => {
 
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <div>
-                            <label className="mb-2 block text-sm font-medium text-slate-700 dark:text-slate-300">Email</label>
+                            <label htmlFor="recovery-email" className="mb-2 block text-sm font-medium text-slate-700 dark:text-slate-300">Correo electrónico</label>
                             <input
+                                id="recovery-email"
                                 type="email"
+                                autoComplete="email"
+                                required
                                 className="input"
                                 placeholder="tu@email.com"
                                 value={email}

@@ -29,14 +29,17 @@ const getAllUsers = asyncHandler(async (req, res) => {
 /**
  * @desc    Obtener inspectores activos para asignacion
  * @route   GET /api/v1/users/inspectors
- * @access  Private/Admin/Arquitecto
+ * @access  Private/Admin/Arquitecto/Supervisor
  */
 const getInspectors = asyncHandler(async (req, res) => {
     const users = await userService.getInspectors();
+    const data = req.userRole === 'supervisor' && !req.isMasterAdmin
+        ? users.map(({ id, fullName }) => ({ id, fullName }))
+        : users;
 
     res.json({
         success: true,
-        data: users
+        data
     });
 });
 

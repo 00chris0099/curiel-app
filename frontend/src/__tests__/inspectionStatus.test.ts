@@ -78,6 +78,12 @@ describe('getStatusReasonOptions', () => {
 });
 
 describe('getAllowedStatusActions', () => {
+    it('el supervisor puede devolver a corrección y no puede finalizar', () => {
+        const actions = getAllowedStatusActions(makeInspection({ status: 'lista_revision' }), makeUser({ role: 'supervisor' }));
+        expect(actions.map((action) => action.status)).toContain('en_proceso');
+        expect(actions.map((action) => action.status)).not.toContain('finalizada');
+    });
+
     it('retorna vacio si user es null', () => {
         expect(getAllowedStatusActions(makeInspection(), null)).toEqual([]);
     });
@@ -115,9 +121,9 @@ describe('getAllowedStatusActions', () => {
         expect(actions).toEqual([]);
     });
 
-    it('admin ve finalizar en en_proceso', () => {
+    it('admin no puede finalizar hasta que pase por revisión', () => {
         const actions = getAllowedStatusActions(makeInspection({ status: 'en_proceso' }), makeUser({ role: 'admin' }));
-        expect(actions.some(a => a.status === 'finalizada')).toBe(true);
+        expect(actions.some(a => a.status === 'finalizada')).toBe(false);
     });
 
     it('admin ve devolver a correccion en lista_revision', () => {

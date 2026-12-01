@@ -1,6 +1,11 @@
 const request = require('supertest');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const { randomUUID } = require('crypto');
+const fs = require('fs');
+const path = require('path');
+const { Client } = require('pg');
+const { resolveSsl, sanitizeDatabaseUrl } = require('../lib/dbConnection');
 const { prisma, connectAll, disconnectAll } = require('../lib/databases');
 const config = require('../config');
 
@@ -174,7 +179,7 @@ describe('Inspection Execution Endpoints', () => {
 
             expect(res.status).toBe(201);
             expect(res.body.success).toBe(true);
-            expect(res.body.data.area.name).toBe('Sala de prueba');
+            expect(res.body.data.area.name).toBe('SALA DE PRUEBA');
             expect(res.body.data.area.lengthM).toBe(5.5);
             expect(res.body.data.area.widthM).toBe(4.2);
             expect(res.body.data.area.calculatedAreaM2).toBe(23.1);
@@ -214,7 +219,7 @@ describe('Inspection Execution Endpoints', () => {
                 });
 
             expect(res.status).toBe(201);
-            expect(res.body.data.area.name).toBe('Area del inspector');
+            expect(res.body.data.area.name).toBe('AREA DEL INSPECTOR');
         });
     });
 
@@ -243,7 +248,7 @@ describe('Inspection Execution Endpoints', () => {
 
             expect(res.status).toBe(200);
             expect(res.body.success).toBe(true);
-            expect(res.body.data.area.name).toBe('Sala Actualizada');
+            expect(res.body.data.area.name).toBe('SALA ACTUALIZADA');
             expect(res.body.data.area.calculatedAreaM2).toBe(30.0);
         });
 
@@ -277,7 +282,7 @@ describe('Inspection Execution Endpoints', () => {
             expect(res.body.success).toBe(true);
             expect(res.body.data.observation.title).toBe('Humedad en pared');
             expect(res.body.data.observation.severity).toBe('alta');
-            expect(res.body.data.observation.creator).toBeDefined();
+            expect(res.body.data.observation.createdBy).toBe(adminUserId);
             testObservationId = res.body.data.observation.id;
         });
 
@@ -431,6 +436,15 @@ describe('Inspection Execution Endpoints', () => {
             expect(res.body.data.summary.generalConclusion).toBe('Conclusion de prueba');
         });
 
+        it('preserva los cambios del servidor y reconoce reintentos iguales', async () => {
+            const save = (body) => request(app)
+                .put(`/api/v1/inspections/${testInspectionId}/execution/summary`)
+                .set('Authorization', `Bearer ${adminToken}`).send(body);
+            await save({ metricNotes: 'Nota de otro dispositivo' }).expect(200);
+            await save({ metricNotes: 'Cambio desde caché', expected: { metricNotes: null } }).expect(409);
+            await save({ metricNotes: 'Nota de otro dispositivo', expected: { metricNotes: null } }).expect(200);
+        });
+
         it('deberia rechazar body vacio', async () => {
             const res = await request(app)
                 .put(`/api/v1/inspections/${testInspectionId}/execution/summary`)
@@ -442,6 +456,142 @@ describe('Inspection Execution Endpoints', () => {
     });
 
     describe('POST /api/v1/inspections/:id/execution/complete', () => {
+        it('impide cerrar sin fotos, confirma el cierre una vez y guarda la nota métrica', async () => {
+            const inspection = await prisma.inspecciones.inspection.create({
+                data: {
+                    projectName: 'Cierre sincronizado', clientName: 'Prueba', address: 'Dirección',
+                    inspectionType: 'general', status: 'en_proceso', scheduledDate: new Date(),
+                    inspectorId: testInspectorId, createdById: adminUserId
+                }
+            });
+            const base = `/api/v1/inspections/${inspection.id}`;
+            const auth = `Bearer ${inspectorToken}`;
+            const closure = {
+                completionId: randomUUID(), generalConclusion: 'Conclusión confirmada',
+                metricNotes: 'Observación métrica sin ambiente ficticio'
+            };
+            try {
+                await request(app).patch(`${base}/status`).set('Authorization', auth)
+                    .send({ status: 'lista_revision' }).expect(400)
+                    .expect(({ body }) => expect(body.error.code).toBe('REPORT_PHOTOS_REQUIRED'));
+                await request(app).patch(`${base}/status`).set('Authorization', `Bearer ${adminToken}`)
+                    .send({ status: 'finalizada' }).expect(400);
+
+                await request(app).post(`${base}/execution/areas`).set('Authorization', auth)
+                    .send({ name: 'Muros y vanos', lengthM: 3, widthM: 1, syncKey: 'muro-local' }).expect(201);
+                for (const type of ['edificio', 'plano']) {
+                    await request(app).post(`${base}/execution/photos`).set('Authorization', auth)
+                        .send({ type, url: `https://example.test/${type}.jpg`, clientId: `fixture-${type}` }).expect(201);
+                }
+
+                const close = () => request(app).post(`${base}/execution/complete`).set('Authorization', auth).send(closure);
+                const first = await close().expect(200);
+                const replay = await close().expect(200);
+                expect(first.body.data.inspection.status).toBe('lista_revision');
+                expect(first.body.data.summary.metricNotes).toBe(closure.metricNotes);
+                expect(replay.body.data.inspection.status).toBe('lista_revision');
+                expect(await prisma.inspecciones.inspectionStatusHistory.count({
+                    where: { inspectionId: inspection.id, toStatus: 'lista_revision' }
+                })).toBe(1);
+                expect(await prisma.inspecciones.inspectionObservation.count({
+                    where: { inspectionId: inspection.id, createdBy: testInspectorId }
+                })).toBe(1);
+
+                const admin = `Bearer ${adminToken}`;
+                await request(app).patch(`${base}/status`).set('Authorization', admin)
+                    .send({ status: 'finalizada', notifyClient: true }).expect(400)
+                    .expect(({ body }) => expect(body.error.code).toBe('CLIENT_EMAIL_REQUIRED'));
+                await prisma.inspecciones.inspection.update({ where: { id: inspection.id }, data: { clientEmail: 'recipient@example.test' } });
+                await request(app).patch(`${base}/status`).set('Authorization', admin)
+                    .send({ status: 'finalizada', notifyClient: true }).expect(200);
+                const archive = await prisma.inspecciones.finalInspectionReport.findUnique({ where: { inspectionId: inspection.id } });
+                expect(archive.snapshot.summary.metricNotes).toBe(closure.metricNotes);
+                expect(archive.deliveryTo).toBe('recipient@example.test');
+                await request(app).get(`${base}/report/status`).query({ version: 'f'.repeat(64) })
+                    .set('Authorization', admin).expect(409)
+                    .expect(({ body }) => expect(body.error.code).toBe('REPORT_VERSION_CHANGED'));
+                await request(app).get(`${base}/report/status`).query({ version: archive.version })
+                    .set('Authorization', admin).expect(200)
+                    .expect(({ body }) => expect(body.data.version).toBe(archive.version));
+                const delivery = `${base}/report/delivery`;
+                await request(app).get(delivery).set('Authorization', auth).expect(403);
+                await request(app).get(delivery).set('Authorization', admin).expect(200)
+                    .expect(({ body }) => {
+                        expect(body.data).toMatchObject({ status: 'pending', canRetry: false });
+                        expect(body.data).not.toHaveProperty('deliveryTo');
+                    });
+                await request(app).post(`${delivery}/retry`).set('Authorization', admin).expect(409);
+                await prisma.inspecciones.finalInspectionReport.update({
+                    where: { inspectionId: inspection.id },
+                    data: { attempts: 8, lastFailure: 'SMTP_NOT_DELIVERED', nextAttempt: new Date(Date.now() - 1000) }
+                });
+                await request(app).get(delivery).set('Authorization', admin).expect(200)
+                    .expect(({ body }) => expect(body.data).toMatchObject({ status: 'failed', canRetry: true }));
+                const retries = await Promise.all([1, 2].map(() =>
+                    request(app).post(`${delivery}/retry`).set('Authorization', admin)));
+                expect(retries.map(res => res.status).sort()).toEqual([202, 409]);
+                const requeued = await prisma.inspecciones.finalInspectionReport.findUnique({ where: { inspectionId: inspection.id } });
+                expect(requeued).toMatchObject({ attempts: 0, version: archive.version, snapshot: archive.snapshot });
+                await request(app).put(`${base}/execution/summary`).set('Authorization', admin)
+                    .send({ metricNotes: 'No debe cambiar' }).expect(400);
+
+                const { makeLink, processFinalReports } = require('../services/finalReportDelivery');
+                const fileCache = require('../services/reportFileCache');
+                const runtimeConfig = require('../config');
+                const linkApp = require('../app');
+                const previousUrl = runtimeConfig.urls.backend;
+                const previousStorage = runtimeConfig.pdf.storagePath;
+                const temporaryStorage = fs.mkdtempSync(path.join(require('os').tmpdir(), 'curiel-final-fixture-'));
+                runtimeConfig.urls.backend = 'https://api.example.test';
+                runtimeConfig.pdf.storagePath = temporaryStorage;
+                let file;
+                try {
+                    const content = Buffer.from('%PDF-1.7\nDatos sintéticos');
+                    file = await fileCache.save(inspection.id, archive.version, 'pdf', content, true);
+                    const queueExport = jest.spyOn(require('../services/inspectionReportService'), 'queueExport');
+                    try {
+                        await request(linkApp).get(`${base}/report`).query({ version: archive.version }).set('Authorization', admin)
+                            .expect(200).expect('X-Report-Version', archive.version)
+                            .expect(({ body }) => expect(Buffer.from(body)).toEqual(content));
+                        expect(queueExport).not.toHaveBeenCalled();
+                    } finally { queueExport.mockRestore(); }
+                    const expiration = new Date(Date.now() + 60000);
+                    await prisma.inspecciones.finalInspectionReport.update({
+                        where: { inspectionId: inspection.id }, data: { linkExpires: expiration }
+                    });
+                    const signed = new URL(makeLink(archive, expiration));
+                    await request(linkApp).get(signed.pathname + signed.search).expect(200)
+                        .expect('Cache-Control', 'private, no-store')
+                        .expect(({ body }) => expect(Buffer.from(body)).toEqual(content));
+                    await request(linkApp).get(signed.pathname + '?token=alterado').expect(404);
+                    const expired = new URL(makeLink(archive, new Date(Date.now() - 60000)));
+                    await request(linkApp).get(expired.pathname + expired.search).expect(404);
+                    await request(linkApp).get(signed.pathname).expect(404);
+
+                    const smtp = jest.spyOn(require('../services/emailService'), 'sendEmail')
+                        .mockResolvedValue({ success: true });
+                    try {
+                        await Promise.all([processFinalReports(), processFinalReports()]);
+                        expect(smtp).toHaveBeenCalledTimes(1);
+                        expect(smtp.mock.calls[0][0].to).toBe('recipient@example.test');
+                        expect(smtp.mock.calls[0][0].subject).toBe('Tu informe de inspección DEPAINSPECT');
+                        await request(app).get(delivery).set('Authorization', admin).expect(200)
+                            .expect(({ body }) => expect(body.data).toMatchObject({ status: 'sent', canRetry: false }));
+                        await request(linkApp).get(signed.pathname + signed.search).expect(404);
+                        await request(app).post(`${delivery}/retry`).set('Authorization', admin).expect(409);
+                    } finally { smtp.mockRestore(); }
+                } finally {
+                    runtimeConfig.urls.backend = previousUrl;
+                    runtimeConfig.pdf.storagePath = previousStorage;
+                    if (file) fs.unlinkSync(file);
+                }
+            } finally {
+                await prisma.inspecciones.finalInspectionReport.deleteMany({ where: { inspectionId: inspection.id } });
+                await prisma.media.photo.deleteMany({ where: { inspectionId: inspection.id } });
+                await prisma.inspecciones.inspection.delete({ where: { id: inspection.id } });
+            }
+        });
+
         it('deberia rechazar completar sin areas', async () => {
             const inspection = await prisma.inspecciones.inspection.create({
                 data: {
@@ -465,6 +615,86 @@ describe('Inspection Execution Endpoints', () => {
 
             await prisma.inspecciones.inspection.deleteMany({ where: { id: inspection.id } }).catch(() => {});
         });
+    });
+
+    it('una edición offline desactualizada no sobrescribe áreas ni observaciones; un reintento igual sí se confirma', async () => {
+        const base = `/api/v1/inspections/${testInspectionId}/execution`;
+        const auth = `Bearer ${adminToken}`;
+        const { body: created } = await request(app).post(`${base}/areas`).set('Authorization', auth)
+            .send({ name: 'SALA CONFLICTO OFFLINE', lengthM: 4, widthM: 3 }).expect(201);
+        const areaId = created.data.area.id;
+        const updateArea = (body) => request(app).put(`${base}/areas/${areaId}`).set('Authorization', auth).send(body);
+        await updateArea({ lengthM: 5, expected: { lengthM: 4 } }).expect(200);
+        await updateArea({ lengthM: 6, notes: 'Texto que no debe aplicarse', expected: { lengthM: 4, notes: null } })
+            .expect(409).expect(({ body }) => expect(body.error.code).toBe('EXECUTION_EDIT_CONFLICT'));
+        await updateArea({ lengthM: 5, expected: { lengthM: 4 } }).expect(200);
+        await updateArea({ notes: 'Cambio independiente', expected: { notes: null } }).expect(200);
+        const { body: obs } = await request(app).post(`${base}/observations`).set('Authorization', auth)
+            .send({ areaId, title: 'Hallazgo de prueba', description: 'Texto base', severity: 'leve', type: 'otro' }).expect(201);
+        const updateObservation = (body) => request(app).put(`${base}/observations/${obs.data.observation.id}`).set('Authorization', auth).send(body);
+        await updateObservation({ description: 'Servidor primero', expected: { description: 'Texto base' } }).expect(200);
+        await updateObservation({ description: 'Cambio offline', expected: { description: 'Texto base' } }).expect(409);
+        await updateObservation({ description: 'Servidor primero', expected: { description: 'Texto base' } }).expect(200);
+        const saved = await prisma.inspecciones.inspectionArea.findUnique({ where: { id: areaId } });
+        expect(Number(saved.lengthM)).toBe(5);
+        expect(saved.notes).toBe('Cambio independiente');
+        const latest = await prisma.inspecciones.inspectionObservation.findUnique({ where: { id: obs.data.observation.id } });
+        expect(latest.description).toBe('Servidor primero');
+    });
+
+    it('los reintentos concurrentes mantienen el mismo ambiente, observación y foto', async () => {
+        const base = `/api/v1/inspections/${testInspectionId}/execution`;
+        const auth = `Bearer ${inspectorToken}`;
+        const createArea = () => request(app).post(`${base}/areas`).set('Authorization', auth)
+            .send({ name: 'Ambiente idempotente', syncKey: 'repeat-area' }).expect(201);
+        const [areaA, areaB] = await Promise.all([createArea(), createArea()]);
+        const areaId = areaA.body.data.area.id;
+        expect(areaB.body.data.area.id).toBe(areaId);
+        const createObservation = () => request(app).post(`${base}/observations`).set('Authorization', auth)
+            .send({ areaId, syncKey: 'repeat-observation', title: 'Prueba de evidencia', severity: 'leve', type: 'otro' }).expect(201);
+        const [obsA, obsB] = await Promise.all([createObservation(), createObservation()]);
+        const observationId = obsA.body.data.observation.id;
+        expect(obsB.body.data.observation.id).toBe(observationId);
+
+        const url = 'https://example.test/reintentada.jpg';
+        const upload = (clientId, associatedArea = areaId) => request(app).post(`${base}/photos`).set('Authorization', auth)
+            .send({ type: 'observacion', areaId: associatedArea, observationId, url, clientId });
+        const [photoA, photoB, duplicate] = await Promise.all([
+            upload('repeat-photo').expect(201), upload('repeat-photo').expect(201), upload('repeat-content').expect(201)
+        ]);
+        expect(photoA.body.data.photo.id).toBe(photoB.body.data.photo.id);
+        expect(photoA.body.data.photo.id).toBe(duplicate.body.data.photo.id);
+        expect(await prisma.media.photo.count({ where: { inspectionId: testInspectionId, observationId, url } })).toBe(1);
+        await upload('different-area', testAreaId).expect(400);
+    });
+
+    it('la migración conserva filas históricas duplicadas y fija una clave de reintento', async () => {
+        const databaseUrl = process.env.DATABASE_URL || process.env.DATABASE_URL_AUTH;
+        const client = new Client({ connectionString: sanitizeDatabaseUrl(databaseUrl), ssl: resolveSsl(databaseUrl) });
+        await client.connect();
+        try {
+            await client.query(`
+                SET search_path TO pg_temp;
+                CREATE TEMP TABLE photos (
+                    id INT PRIMARY KEY, inspection_id UUID NOT NULL, created_at TIMESTAMPTZ NOT NULL,
+                    client_id VARCHAR(64)
+                );
+                INSERT INTO photos (id, inspection_id, created_at, client_id) VALUES
+                    (1, 'a0000000-0000-0000-0000-000000000001', '2026-01-01', 'historic'),
+                    (2, 'a0000000-0000-0000-0000-000000000001', '2026-01-02', 'historic');
+            `);
+            const sql = fs.readFileSync(path.join(__dirname, '../../scripts/sql-fixes/phase2-execution-sync.sql'), 'utf8');
+            await client.query(sql);
+            await client.query(sql);
+            const { rows } = await client.query('SELECT id, upload_key FROM photos ORDER BY id');
+            expect(rows).toEqual([{ id: 1, upload_key: 'historic' }, { id: 2, upload_key: null }]);
+            await expect(client.query(`
+                INSERT INTO photos (id, inspection_id, created_at, upload_key)
+                VALUES (3, 'a0000000-0000-0000-0000-000000000001', NOW(), 'historic')
+            `)).rejects.toMatchObject({ code: '23505' });
+        } finally {
+            await client.end();
+        }
     });
 
     describe('RBAC - inspector permissions', () => {
@@ -493,10 +723,13 @@ describe('Inspection Execution Endpoints', () => {
                 .set('Authorization', `Bearer ${adminToken}`)
                 .send({ name: 'Area Para Eliminar' });
 
-            const areaId = createRes.body.data.area.id;
+            const { id: areaId, updatedAt } = createRes.body.data.area;
 
+            await request(app).delete(`/api/v1/inspections/${testInspectionId}/execution/areas/${areaId}`)
+                .set('Authorization', `Bearer ${adminToken}`).expect(409);
             const res = await request(app)
                 .delete(`/api/v1/inspections/${testInspectionId}/execution/areas/${areaId}`)
+                .query({ expectedUpdatedAt: updatedAt })
                 .set('Authorization', `Bearer ${adminToken}`);
 
             expect(res.status).toBe(200);
@@ -504,8 +737,10 @@ describe('Inspection Execution Endpoints', () => {
         });
 
         it('deberia rechazar eliminar area con observaciones', async () => {
+            const area = await prisma.inspecciones.inspectionArea.findUnique({ where: { id: testAreaId } });
             const res = await request(app)
                 .delete(`/api/v1/inspections/${testInspectionId}/execution/areas/${testAreaId}`)
+                .query({ expectedUpdatedAt: area.updatedAt.toISOString() })
                 .set('Authorization', `Bearer ${adminToken}`);
 
             expect(res.status).toBe(400);
@@ -522,9 +757,20 @@ describe('Inspection Execution Endpoints', () => {
     });
 
     describe('DELETE /api/v1/inspections/:id/execution/observations/:observationId', () => {
-        it('deberia eliminar observacion', async () => {
+        it('protege una observación editada y permite confirmar el borrado de la versión actual', async () => {
+            const before = await prisma.inspecciones.inspectionObservation.findUnique({ where: { id: testObservationId } });
+            const changed = await prisma.inspecciones.inspectionObservation.update({
+                where: { id: testObservationId },
+                data: { description: 'Revisión desde otro dispositivo', updatedAt: new Date(before.updatedAt.getTime() + 1000) }
+            });
+            await request(app).delete(`/api/v1/inspections/${testInspectionId}/execution/observations/${testObservationId}`)
+                .set('Authorization', `Bearer ${inspectorToken}`).query({ expectedUpdatedAt: before.updatedAt.toISOString() })
+                .expect(409).expect(({ body }) => expect(body.error.code).toBe('EXECUTION_EDIT_CONFLICT'));
+            expect(await prisma.inspecciones.inspectionObservation.findUnique({ where: { id: testObservationId } }))
+                .toMatchObject({ description: changed.description });
             const res = await request(app)
                 .delete(`/api/v1/inspections/${testInspectionId}/execution/observations/${testObservationId}`)
+                .query({ expectedUpdatedAt: changed.updatedAt.toISOString() })
                 .set('Authorization', `Bearer ${adminToken}`);
 
             expect(res.status).toBe(200);
@@ -540,5 +786,19 @@ describe('Inspection Execution Endpoints', () => {
 
             expect(res.status).toBe(404);
         });
+    });
+    it('protege también el borrado de fotos desde una versión desactualizada', async () => {
+        const auth = `Bearer ${adminToken}`;
+        const created = await request(app).post(`/api/v1/inspections/${testInspectionId}/execution/photos`)
+            .set('Authorization', auth).send({ type: 'edificio', url: 'https://example.test/delete-revision.jpg' }).expect(201);
+        const photo = created.body.data.photo;
+        const edited = await prisma.media.photo.update({
+            where: { id: photo.id },
+            data: { caption: 'Pie editado', updatedAt: new Date(Date.parse(photo.updatedAt) + 1000) },
+        });
+        await request(app).delete(`/api/v1/photos/${photo.id}`).set('Authorization', auth)
+            .query({ expectedUpdatedAt: photo.updatedAt }).expect(409);
+        await request(app).delete(`/api/v1/photos/${photo.id}`).set('Authorization', auth)
+            .query({ expectedUpdatedAt: edited.updatedAt.toISOString() }).expect(200);
     });
 });

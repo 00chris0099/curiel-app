@@ -2,17 +2,9 @@ const { prisma } = require('../lib/databases');
 
 class NotificationPreferenceService {
     async getPreference(userId) {
-        let pref = await prisma.notificaciones.notificationPreference.findUnique({
-            where: { userId }
+        return prisma.notificaciones.notificationPreference.upsert({
+            where: { userId }, create: { userId }, update: {}
         });
-
-        if (!pref) {
-            pref = await prisma.notificaciones.notificationPreference.create({
-                data: { userId }
-            });
-        }
-
-        return pref;
     }
 
     async updatePreference(userId, data) {

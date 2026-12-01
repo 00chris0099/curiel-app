@@ -1,10 +1,11 @@
-require('dotenv').config();
+if (process.env.NODE_ENV !== 'test') require('dotenv').config();
 const config = require('./config');
 const { initSentry } = require('./utils/sentry');
 const { connectAll, disconnectAll } = require('./lib/databases');
 const { initRedis, closeRedis } = require('./utils/cache');
 const app = require('./app');
 const logger = require('./utils/logger');
+const { closeSharedBrowser } = require('./services/inspectionReportService');
 
 initSentry();
 
@@ -18,11 +19,17 @@ const startServer = async () => {
         initRedis();
 
         if (config.server.env === 'production') {
-            const { startAutoDeleteClients } = require('./cron/autoDeleteClients');
-            startAutoDeleteClients();
+            const { startFinalReportDelivery } = require('./services/finalReportDelivery');
+            startFinalReportDelivery();
+            const { startNotificationEmailQueue } = require('./services/notificationEmailQueue');
+            startNotificationEmailQueue();
+            const { startInspectionReminders } = require('./cron/inspectionReminders');
+            startInspectionReminders();
 
             const { startWeeklyEvaluation } = require('./cron/weeklyEvaluation');
             startWeeklyEvaluation();
+            const { startDatabaseBackups } = require('./cron/databaseBackup');
+            startDatabaseBackups();
         }
 
         app.listen(PORT, () => {
@@ -40,6 +47,7 @@ const startServer = async () => {
 
 const gracefulShutdown = async (signal) => {
     logger.info(`${signal} received, shutting down gracefully`);
+    await closeSharedBrowser();
     await disconnectAll();
     await closeRedis();
     process.exit(0);

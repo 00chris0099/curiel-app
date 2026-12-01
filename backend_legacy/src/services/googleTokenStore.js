@@ -1,34 +1,33 @@
-const logger = require('../utils/logger');
-
+const TOKEN_EXPIRY_BUFFER = 60 * 1000;
 const tokensByUserId = new Map();
 
 function saveTokens(userId, tokens) {
+    removeTokens(userId);
+    const expiryDate = tokens.expiry_date || Date.now() + 60 * 60 * 1000;
+    const timeout = setTimeout(() => tokensByUserId.delete(userId), Math.max(0, expiryDate - Date.now()));
+    timeout.unref();
     tokensByUserId.set(userId, {
         accessToken: tokens.access_token,
-        refreshToken: tokens.refresh_token,
-        expiryDate: tokens.expiry_date,
-        scope: tokens.scope,
-        tokenType: tokens.token_type,
-        savedAt: Date.now()
+        expiryDate,
+        timeout,
     });
-    logger.info('[GoogleTokens] Tokens saved', { userId });
 }
 
 function getTokens(userId) {
     const tokens = tokensByUserId.get(userId);
     if (!tokens) return null;
 
-    if (tokens.expiryDate && Date.now() > tokens.expiryDate - 60000) {
-        logger.info('[GoogleTokens] Token expired, needs refresh', { userId });
-        return { ...tokens, expired: true };
+    if (Date.now() >= tokens.expiryDate - TOKEN_EXPIRY_BUFFER) {
+        removeTokens(userId);
+        return null;
     }
 
-    return tokens;
+    return { accessToken: tokens.accessToken, expiryDate: tokens.expiryDate };
 }
 
 function removeTokens(userId) {
+    clearTimeout(tokensByUserId.get(userId)?.timeout);
     tokensByUserId.delete(userId);
-    logger.info('[GoogleTokens] Tokens removed', { userId });
 }
 
-module.exports = { saveTokens, getTokens, removeTokens };
+module.exports = { TOKEN_EXPIRY_BUFFER, saveTokens, getTokens, removeTokens };

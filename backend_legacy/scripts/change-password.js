@@ -1,55 +1,25 @@
-require('dotenv').config();
+// La contraseña no se pasa en la línea de comandos ni se escribe en el registro.
+if (process.env.NODE_ENV !== 'test') require('dotenv').config();
 const bcrypt = require('bcryptjs');
+const { prisma, disconnectAll } = require('../src/lib/databases');
 
-const EMAIL = process.argv[2] || 'admin@curiel.com';
-const NEW_PASSWORD = process.argv[3];
-
-if (!NEW_PASSWORD) {
-    console.error('Uso: node scripts/change-password.js <email> <nueva-contrasena>');
-    console.error('Ejemplo: node scripts/change-password.js admin@curiel.com MiNuevaPass123');
-    process.exit(1);
+async function changePassword() {
+    const email = process.argv[2]?.trim().toLowerCase();
+    const password = process.env.CURIEL_NEW_PASSWORD;
+    if (!email || !password || password.length < 16 || Buffer.byteLength(password) > 72) {
+        throw new Error('Indica el correo y CURIEL_NEW_PASSWORD (mínimo 16 caracteres, máximo 72 bytes)');
+    }
+    const passwordHash = await bcrypt.hash(password, 12);
+    await prisma.auth.$transaction(async tx => {
+        const user = await tx.user.findUnique({ where: { email }, select: { id: true } });
+        if (!user) throw new Error('Usuario no encontrado');
+        await tx.user.update({ where: { id: user.id }, data: { passwordHash } });
+        await tx.refreshToken.updateMany({ where: { userId: user.id, revokedAt: null }, data: { revokedAt: new Date() } });
+    });
+    console.log('Contraseña actualizada y sesiones de renovación revocadas');
 }
 
-const changePassword = async () => {
-    try {
-        const { PrismaClient } = require('@prisma/client');
-        const { PrismaPg } = require('@prisma/adapter-pg');
-        const { createPool } = require('../src/lib/dbConnection');
-
-        const DATABASE_URL = process.env.DATABASE_URL || process.env.DATABASE_URL_AUTH;
-        if (!DATABASE_URL) {
-            console.error('DATABASE_URL (o DATABASE_URL_AUTH) no definida en .env');
-            process.exit(1);
-        }
-
-        // createPool sanea la URL (quita sslmode para pg >= 8.13) y resuelve SSL
-        const pool = createPool(DATABASE_URL);
-        const adapter = new PrismaPg(pool);
-        const prisma = new PrismaClient({ adapter });
-
-        await prisma.$connect();
-        console.log('Conectado a la base de datos');
-
-        const user = await prisma.user.findUnique({ where: { email: EMAIL } });
-        if (!user) {
-            console.error(`Usuario no encontrado: ${EMAIL}`);
-            await prisma.$disconnect();
-            process.exit(1);
-        }
-
-        const passwordHash = await bcrypt.hash(NEW_PASSWORD, 10);
-        await prisma.user.update({
-            where: { email: EMAIL },
-            data: { passwordHash }
-        });
-
-        console.log(`Contrasena actualizada para: ${EMAIL}`);
-        await prisma.$disconnect();
-        process.exit(0);
-    } catch (error) {
-        console.error('Error:', error.message);
-        process.exit(1);
-    }
-};
-
-changePassword();
+changePassword().catch(error => {
+    console.error('No se cambió la contraseña:', error.code || error.message);
+    process.exitCode = 1;
+}).finally(disconnectAll);

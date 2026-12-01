@@ -394,6 +394,7 @@ export interface InspectionExecutionSummary {
     mediumObservations: number;
     lightObservations: number;
     generalConclusion?: string | null;
+    metricNotes?: string | null;
     finalRecommendations?: string | null;
     reportStatus: ExecutionReportStatus;
     createdAt: string;
@@ -422,31 +423,37 @@ export interface InspectionExecutionData {
 }
 
 export interface CreateInspectionAreaDto {
+    syncKey?: string;
     name: string;
     category: string;
     lengthM?: number | null;
     widthM?: number | null;
     ceilingHeightM?: number | null;
-    notes?: string;
+    notes?: string | null;
     status?: ExecutionAreaStatus;
     sortOrder?: number;
 }
 
-export interface UpdateInspectionAreaDto extends Partial<CreateInspectionAreaDto> {}
+export interface UpdateInspectionAreaDto extends Partial<CreateInspectionAreaDto> {
+    expected?: Partial<Omit<CreateInspectionAreaDto, 'syncKey'>>;
+}
 
 export interface CreateInspectionObservationDto {
+    syncKey?: string;
     areaId: string;
     title: string;
     description: string;
     severity: ObservationSeverity;
     type: ObservationType;
-    recommendation?: string;
+    recommendation?: string | null;
     metricValue?: number | null;
-    metricUnit?: string;
+    metricUnit?: string | null;
     status?: ObservationResolutionStatus;
 }
 
-export interface UpdateInspectionObservationDto extends Partial<CreateInspectionObservationDto> {}
+export interface UpdateInspectionObservationDto extends Partial<CreateInspectionObservationDto> {
+    expected?: Partial<Omit<CreateInspectionObservationDto, 'syncKey'>>;
+}
 
 export interface CreateInspectionPhotoDto {
     areaId?: string;
@@ -459,14 +466,22 @@ export interface CreateInspectionPhotoDto {
 }
 
 export interface UpdateInspectionPhotoDto {
-    caption?: string;
+    caption?: string | null;
     isMain?: boolean;
+    expected?: { caption?: string | null; isMain?: boolean };
 }
 
 export interface UpdateInspectionExecutionSummaryDto {
-    generalConclusion?: string;
-    finalRecommendations?: string;
+    expected?: Omit<UpdateInspectionExecutionSummaryDto, 'expected'>;
+    generalConclusion?: string | null;
+    finalRecommendations?: string | null;
+    metricNotes?: string | null;
     reportStatus?: ExecutionReportStatus;
+}
+
+export interface CompleteInspectionDto extends Omit<UpdateInspectionExecutionSummaryDto, 'reportStatus'> {
+    completionId?: string;
+    reportStatus?: 'listo_para_revision' | 'aprobado';
 }
 
 // ============================================
@@ -499,6 +514,8 @@ export interface PaginatedResponse<T> {
 // ============================================
 
 export interface InspectionFilters {
+    page?: number;
+    limit?: number;
     status?: InspectionStatus;
     inspectionType?: InspectionType;
     inspectorId?: string;
@@ -643,4 +660,24 @@ export interface DashboardKPIs {
     activeInspectors: number;
     activeArchitects: number;
     dailyProductivity: Array<{ date: string; count: number }>;
+}
+export type InspectionReportFormat = 'pdf' | 'docx';
+
+export type InspectionReportDelivery = {
+    status: 'not_requested' | 'pending' | 'sending' | 'failed' | 'sent';
+    canRetry: boolean;
+    attempts?: number;
+    sentAt?: string | null;
+    linkExpires?: string | null;
+    nextAttempt?: string | null;
+    lastFailure?: string | null;
+};
+
+export interface InspectionReportJobStatus {
+    version: string;
+    status: 'idle' | 'pending' | 'processing' | 'completed' | 'failed';
+    retries: number;
+    enqueuedAt?: string;
+    completedAt?: string | null;
+    error?: string;
 }

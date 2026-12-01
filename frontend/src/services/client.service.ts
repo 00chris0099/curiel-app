@@ -46,16 +46,16 @@ const clientService = {
         return response.data;
     },
 
-    async delete(id: string, _isMasterAdmin?: boolean): Promise<ApiResponse<{ deleted: boolean; clientId: string }>> {
+    async delete(id: string): Promise<ApiResponse<{ deleted: boolean; clientId: string }>> {
         const response = await apiClient.delete<ApiResponse<{ deleted: boolean; clientId: string }>>(
             `/clients/${id}`
         );
         return response.data;
     },
 
-    async search(query: string): Promise<ApiResponse<{ clients: Client[] }>> {
+    async search(query: string, signal?: AbortSignal): Promise<ApiResponse<{ clients: Client[] }>> {
         const response = await apiClient.get<ApiResponse<{ clients: Client[] }>>(
-            `/clients/search?query=${encodeURIComponent(query)}`
+            '/clients/search', { params: { query }, signal, timeout: 12000 }
         );
         return response.data;
     },

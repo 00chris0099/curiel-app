@@ -1,14 +1,14 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
-import { getApiErrorMessage } from '../api/axios';
+import { canUseOfflineSnapshot, getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
 import { InspectionsSkeleton } from '../components/Skeleton';
-import { useOnlineStatus } from '../hooks/useOnlineStatus';
+import { useOfflineSync } from '../hooks/useOfflineSync';
 import inspectionService from '../services/inspection.service';
 import { useAuthStore } from '../store/authStore';
 import type { Inspection, InspectionStatus } from '../types';
-import { canCreateInspection } from '../utils/inspectionPermissions';
+import { canAccessInspectionExecution, canCreateInspection } from '../utils/inspectionPermissions';
 import { inspectionStatusIconMap } from '../utils/iconSystem';
 import { getInspectionLocationLabel, getInspectionServiceLabel, getInspectorName } from '../utils/inspectionMetadata';
 import { saveCachedInspections, getCachedInspections } from '../utils/offlineDb';
@@ -26,77 +26,86 @@ const statusToneMap: Record<InspectionStatus, 'amber' | 'blue' | 'sage' | 'rose'
 export const Inspections = () => {
     const navigate = useNavigate();
     const { user } = useAuthStore();
-    const { effectiveOnline } = useOnlineStatus();
+    const accountId = user?.id || '';
+    const { effectiveOnline, pendingCount, lastSyncError, serverConfirmed } = useOfflineSync();
     const [inspections, setInspections] = useState<Inspection[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
     const [statusFilter, setStatusFilter] = useState<InspectionStatus | ''>('');
     const [isOfflineData, setIsOfflineData] = useState(false);
 
-    const loadInspections = useCallback(async () => {
-        setIsOfflineData(false);
-
-        if (effectiveOnline) {
-            try {
-                const filters = statusFilter ? { status: statusFilter } : {};
-                const response = await inspectionService.getInspections(filters);
-                setInspections(response.data);
-                await saveCachedInspections(response.data);
-            } catch (error: unknown) {
-                const inspectorFilter = user?.role === 'inspector' ? user.id : undefined;
-                const cached = await getCachedInspections(inspectorFilter);
-                if (cached && cached.length > 0) {
-                    let filtered = cached.map((c) => c.data);
-                    if (statusFilter) {
-                        filtered = filtered.filter((i: Inspection) => i.status === statusFilter);
-                    }
-                    setInspections(filtered);
-                    setIsOfflineData(true);
-                    toast.success('Mostrando datos guardados offline');
-                } else {
-                    toast.error(getApiErrorMessage(error, 'Error al cargar inspecciones'));
-                }
-            } finally {
-                setIsLoading(false);
-            }
-        } else {
-            try {
-                const inspectorFilter = user?.role === 'inspector' ? user.id : undefined;
-                const cached = await getCachedInspections(inspectorFilter);
-                if (cached && cached.length > 0) {
-                    let filtered = cached.map((c) => c.data);
-                    if (statusFilter) {
-                        filtered = filtered.filter((i: Inspection) => i.status === statusFilter);
-                    }
-                    setInspections(filtered);
-                    setIsOfflineData(true);
-                }
-            } catch {
-                toast.error('Error al cargar datos locales');
-            } finally {
-                setIsLoading(false);
-            }
-        }
-    }, [effectiveOnline, statusFilter, user]);
+    const [query, setQuery] = useState('');
+    const [page, setPage] = useState(1);
+    const [totalPages, setTotalPages] = useState(1);
+    const [loadedAccount, setLoadedAccount] = useState('');
 
     useEffect(() => {
-        loadInspections();
-    }, [loadInspections]);
+        const timer = setTimeout(() => {
+            setQuery(searchTerm.trim());
+            setPage(1);
+        }, 250);
+        return () => clearTimeout(timer);
+    }, [searchTerm]);
 
-    const filteredInspections = inspections.filter((inspection) => {
-        const query = searchTerm.toLowerCase();
-        const serviceLabel = getInspectionServiceLabel(inspection).toLowerCase();
-        const locationLabel = getInspectionLocationLabel(inspection).toLowerCase();
+    useEffect(() => {
+        if (!accountId) return;
+        const controller = new AbortController();
+        setIsLoading(true);
+        const load = async () => {
+            let hasCache = false;
+            try {
+                const cached = await getCachedInspections(accountId, user?.role === 'inspector' ? accountId : undefined).catch(() => []);
+                if (controller.signal.aborted) return;
+                hasCache = cached.length > 0;
+                if (hasCache || !effectiveOnline) {
+                    setInspections(cached.map(({ data }) => data).filter(item => !statusFilter || item.status === statusFilter));
+                    setIsOfflineData(true);
+                    setTotalPages(1);
+                    setLoadedAccount(accountId);
+                    setIsLoading(false);
+                }
+                if (effectiveOnline) {
+                    try {
+                        const result = await inspectionService.getInspections({
+                            page, limit: 20,
+                            ...(statusFilter ? { status: statusFilter } : {}),
+                            ...(query ? { search: query } : {}),
+                        }, controller.signal);
+                        if (controller.signal.aborted) return;
+                        setInspections(result.data);
+                        setTotalPages(Math.max(1, result.pagination?.totalPages ?? 1));
+                        setIsOfflineData(false);
+                        await saveCachedInspections(accountId, result.data).catch(() => undefined);
+                        return;
+                    } catch (error) {
+                        if (controller.signal.aborted) return;
+                        if (!hasCache || !canUseOfflineSnapshot(error)) throw error;
+                    }
+                }
+            } catch (error) {
+                if (controller.signal.aborted) return;
+                setInspections([]);
+                setTotalPages(1);
+                setIsOfflineData(!effectiveOnline);
+                toast.error(getApiErrorMessage(error, 'Error al cargar inspecciones'));
+            } finally {
+                if (!controller.signal.aborted) {
+                    setLoadedAccount(accountId);
+                    setIsLoading(false);
+                }
+            }
+        };
+        void load();
+        return () => controller.abort();
+    }, [accountId, effectiveOnline, statusFilter, page, query, user?.role]);
 
-        return inspection.projectName.toLowerCase().includes(query)
-            || inspection.clientName.toLowerCase().includes(query)
-            || serviceLabel.includes(query)
-            || locationLabel.includes(query);
-    });
+    const filteredInspections = isOfflineData ? inspections.filter(inspection => {
+        const text = query.toLowerCase();
+        return [inspection.projectName, inspection.clientName, getInspectionServiceLabel(inspection),
+            getInspectionLocationLabel(inspection), inspection.address].some(value => value?.toLowerCase().includes(text));
+    }) : inspections;
 
-    if (isLoading) {
-        return <InspectionsSkeleton />;
-    }
+    if (loadedAccount !== accountId) return <InspectionsSkeleton />;
 
     return (
         <div className="space-y-6 pb-10">
@@ -125,28 +134,20 @@ export const Inspections = () => {
                 )}
             </div>
 
-            {!isLoading && inspections.length === 0 && !effectiveOnline && (
-                <div className="card py-12 text-center">
-                    <div className="mb-4 flex justify-center">
-                        <CustomIcon name="database" size="lg" tone="mist" />
-                    </div>
-                    <h3 className="text-lg font-semibold text-slate-900 dark:text-slate-100">No hay inspecciones guardadas offline</h3>
-                    <p className="mt-2 text-slate-600 dark:text-slate-400">
-                        Abre la lista con internet al menos una vez para guardar los datos localmente.
-                    </p>
-                </div>
-            )}
-
-            {inspections.length > 0 && (
-                <>
-                    {/* Search + filter — hidden on mobile */}
-                    <div className="hidden card py-3 sm:block">
+                    {pendingCount > 0 && <p role="status" className="text-sm text-slate-700 dark:text-slate-200">
+                {pendingCount} {pendingCount === 1 ? 'cambio guardado' : 'cambios guardados'} en este teléfono. Pendiente de confirmación del servidor.
+            </p>}
+            {serverConfirmed && <p role="status" className="text-sm">Cambios confirmados por el servidor.</p>}
+            {lastSyncError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{lastSyncError}</p>}
+            <div className="card py-3">
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                             <div className="flex-1">
                                 <div className="field-with-icon">
                                     <CustomIcon name="search" size="sm" tone="mist" />
                                     <input
                                         type="text"
+                                        aria-label="Buscar inspecciones"
+                                        maxLength={120}
                                         placeholder="Buscar por servicio, cliente o distrito..."
                                         value={searchTerm}
                                         onChange={(e) => setSearchTerm(e.target.value)}
@@ -157,7 +158,11 @@ export const Inspections = () => {
                             <div className="w-full sm:w-48">
                                 <select
                                     value={statusFilter}
-                                    onChange={(e) => setStatusFilter(e.target.value as InspectionStatus | '')}
+                                    aria-label="Filtrar por estado"
+                                    onChange={(e) => {
+                                        setStatusFilter(e.target.value as InspectionStatus | '');
+                                        setPage(1);
+                                    }}
                                     className="input py-2"
                                 >
                                     <option value="">Todos los estados</option>
@@ -172,20 +177,21 @@ export const Inspections = () => {
                         </div>
                     </div>
 
+                    {isLoading ? <InspectionsSkeleton /> : (
                     <div className="space-y-2 sm:space-y-3">
                         {filteredInspections.length === 0 ? (
                             <div className="card py-10 text-center text-slate-600 dark:text-slate-400">
                                 <div className="mb-4 flex justify-center">
                                     <CustomIcon name="folder-open" size="md" tone="mist" />
                                 </div>
-                                No se encontraron inspecciones.
+                                {isOfflineData ? 'No hay coincidencias entre las inspecciones guardadas en este equipo.' : 'No se encontraron inspecciones.'}
                             </div>
                         ) : (
                             filteredInspections.map((inspection) => (
                                 <article
                                     key={inspection.id}
                                     className="flex items-center gap-3 rounded-lg border border-gray-200 bg-white px-3 py-3 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:hover:bg-gray-800/80 sm:px-5 sm:py-4 sm:space-y-3 sm:block cursor-pointer"
-                                    onClick={() => navigate(`/inspections/${inspection.id}/execute`)}
+                                    onClick={() => navigate(`/inspections/${inspection.id}${canAccessInspectionExecution(inspection, user) ? '/execute' : ''}`)}
                                 >
                                     {/* Mobile: single row */}
                                     <div className="min-w-0 flex-1 sm:hidden">
@@ -220,8 +226,14 @@ export const Inspections = () => {
                             ))
                         )}
                     </div>
-                </>
-            )}
+                    )}
+                    {!isOfflineData && totalPages > 1 && (
+                        <nav aria-label="Páginas de inspecciones" className="flex items-center justify-between gap-2">
+                            <button type="button" className="btn btn-secondary" disabled={page <= 1 || isLoading} onClick={() => setPage(page - 1)}>Anterior</button>
+                            <span aria-live="polite">Página {page} de {totalPages}</span>
+                            <button type="button" className="btn btn-secondary" disabled={page >= totalPages || isLoading} onClick={() => setPage(page + 1)}>Siguiente</button>
+                        </nav>
+                    )}
         </div>
     );
 };

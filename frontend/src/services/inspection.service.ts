@@ -1,5 +1,6 @@
 import axios from 'axios';
 import apiClient from '../api/axios';
+import { downloadInspectionExport, type ReportDownloadOptions } from './reportExport';
 import type {
     Inspection,
     InspectionArea,
@@ -8,11 +9,13 @@ import type {
     InspectionPhoto,
     InspectionObservation,
     InspectionStats,
+    InspectionReportDelivery,
     InspectionFilters,
     CreateInspectionAreaDto,
     CreateInspectionDto,
     CreateInspectionObservationDto,
     CreateInspectionPhotoDto,
+    CompleteInspectionDto,
     UpdateInspectionDto,
     UpdateInspectionStatusDto,
     UpdateInspectionAreaDto,
@@ -113,20 +116,32 @@ const parseRequiresAuthResponse = async (blob: Blob): Promise<{ requiresAuth: tr
 };
 
 const inspectionService = {
-    async getInspections(filters: InspectionFilters = {}): Promise<PaginatedResponse<Inspection>> {
+    async getInspections(filters: InspectionFilters = {}, signal?: AbortSignal): Promise<PaginatedResponse<Inspection>> {
         const response = await apiClient.get<PaginatedResponse<Inspection>>('/inspections', {
-            params: filters,
+            params: filters, signal, timeout: 10_000,
         });
         return response.data;
     },
 
-    async getInspectionById(id: string): Promise<Inspection> {
-        const response = await apiClient.get<ApiResponse<Inspection>>(`/inspections/${id}`);
+    async getInspectionById(id: string, signal?: AbortSignal): Promise<Inspection> {
+        const response = await apiClient.get<ApiResponse<Inspection>>(`/inspections/${id}`, { signal, timeout: 10_000 });
         if (!response.data.data) {
             throw new Error('La inspeccion solicitada no existe');
         }
 
         return response.data.data;
+    },
+
+    async getReportDelivery(id: string, signal?: AbortSignal): Promise<InspectionReportDelivery> {
+        const { data } = await apiClient.get<ApiResponse<InspectionReportDelivery>>(`/inspections/${id}/report/delivery`, { signal, timeout: 10_000 });
+        if (!data.data) throw new Error('No se pudo consultar el envío del informe.');
+        return data.data;
+    },
+
+    async retryReportDelivery(id: string): Promise<InspectionReportDelivery> {
+        const { data } = await apiClient.post<ApiResponse<InspectionReportDelivery>>(`/inspections/${id}/report/delivery/retry`, undefined, { timeout: 10_000 });
+        if (!data.data) throw new Error('No se pudo confirmar la solicitud de envío.');
+        return data.data;
     },
 
     async createInspection(data: CreateInspectionDto): Promise<Inspection> {
@@ -169,8 +184,8 @@ const inspectionService = {
         return response.data.data;
     },
 
-    async getExecution(id: string): Promise<InspectionExecutionData> {
-        const response = await apiClient.get<ApiResponse<InspectionExecutionData>>(`/inspections/${id}/execution`);
+    async getExecution(id: string, signal?: AbortSignal): Promise<InspectionExecutionData> {
+        const response = await apiClient.get<ApiResponse<InspectionExecutionData>>(`/inspections/${id}/execution`, { signal, timeout: 10_000 });
         if (!response.data.data) {
             throw new Error('No se pudo cargar la ejecución de la inspección');
         }
@@ -205,8 +220,8 @@ const inspectionService = {
         return response.data.data;
     },
 
-    async deleteExecutionArea(id: string, areaId: string): Promise<ExecutionAreaMutationResponse> {
-        const response = await apiClient.delete<ApiResponse<ExecutionAreaMutationResponse>>(`/inspections/${id}/execution/areas/${areaId}`);
+    async deleteExecutionArea(id: string, areaId: string, expectedUpdatedAt: string): Promise<ExecutionAreaMutationResponse> {
+        const response = await apiClient.delete<ApiResponse<ExecutionAreaMutationResponse>>(`/inspections/${id}/execution/areas/${areaId}`, { params: { expectedUpdatedAt } });
         if (!response.data.data) {
             throw new Error('No se pudo eliminar el área');
         }
@@ -232,8 +247,8 @@ const inspectionService = {
         return response.data.data;
     },
 
-    async deleteExecutionObservation(id: string, observationId: string): Promise<ExecutionObservationMutationResponse> {
-        const response = await apiClient.delete<ApiResponse<ExecutionObservationMutationResponse>>(`/inspections/${id}/execution/observations/${observationId}`);
+    async deleteExecutionObservation(id: string, observationId: string, expectedUpdatedAt: string): Promise<ExecutionObservationMutationResponse> {
+        const response = await apiClient.delete<ApiResponse<ExecutionObservationMutationResponse>>(`/inspections/${id}/execution/observations/${observationId}`, { params: { expectedUpdatedAt } });
         if (!response.data.data) {
             throw new Error('No se pudo eliminar la observación');
         }
@@ -275,8 +290,8 @@ const inspectionService = {
         return response.data.data;
     },
 
-    async completeExecution(id: string, reportStatus?: 'listo_para_revision' | 'aprobado'): Promise<ExecutionCompletionResponse> {
-        const response = await apiClient.post<ApiResponse<ExecutionCompletionResponse>>(`/inspections/${id}/execution/complete`, reportStatus ? { reportStatus } : {});
+    async completeExecution(id: string, data: CompleteInspectionDto = {}): Promise<ExecutionCompletionResponse> {
+        const response = await apiClient.post<ApiResponse<ExecutionCompletionResponse>>(`/inspections/${id}/execution/complete`, data);
         if (!response.data.data) {
             throw new Error('No se pudo finalizar la inspección');
         }
@@ -284,52 +299,32 @@ const inspectionService = {
         return response.data.data;
     },
 
-    async downloadReport(id: string): Promise<Blob> {
-        try {
-            const response = await apiClient.get<Blob>(`/inspections/${id}/report`, {
-                responseType: 'blob',
-                timeout: 180000,
-            });
-
-            const contentType = String(response.headers['content-type'] || response.data.type || '').toLowerCase();
-
-            if (!contentType.includes('application/pdf')) {
-                const message = await parseBlobErrorMessage(response.data, 'El servidor no devolvió un PDF válido');
-                throw new Error(message);
-            }
-
-            return new Blob([response.data], { type: 'application/pdf' });
-        } catch (error: unknown) {
-            if (axios.isAxiosError(error) && error.response?.data instanceof Blob) {
-                const message = await parseBlobErrorMessage(error.response.data, 'No se pudo generar el informe PDF');
-                throw new Error(message);
-            }
-
-            throw error;
-        }
+    async downloadReport(id: string, options?: ReportDownloadOptions): Promise<Blob> {
+        return downloadInspectionExport(id, 'pdf', options);
     },
 
-    async previewReport(id: string): Promise<string> {
+    async downloadReportDocx(id: string, options?: ReportDownloadOptions): Promise<Blob> {
+        return downloadInspectionExport(id, 'docx', options);
+    },
+
+    async previewReport(id: string, signal?: AbortSignal): Promise<{ html: string; version: string }> {
         const response = await apiClient.get<string>(`/inspections/${id}/report/preview`, {
-            timeout: 180000,
+            responseType: 'text',
+            timeout: 20000,
+            signal,
         });
-        return response.data;
-    },
-
-    async getReportJobStatus(id: string): Promise<{ status: string; retries: number; error?: string }> {
-        const response = await apiClient.get(`/inspections/${id}/report/status`);
-        return response.data.data;
-    },
-
-    async openInGoogleDocs(id: string): Promise<{ url: string; title: string }> {
-        const response = await apiClient.post(`/inspections/${id}/report/open-in-docs`, {}, { timeout: 120000 });
-        return response.data.data;
+        const version = response.headers['x-report-version'];
+        if (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version)) {
+            throw new Error('El servidor no devolvió una versión válida del informe.');
+        }
+        return { html: response.data, version };
     },
 
     async downloadReportAndSaveToDrive(id: string): Promise<{ blob: Blob; driveUrl?: string } | { requiresAuth: boolean; authUrl: string }> {
         try {
             const response = await apiClient.post(`/inspections/${id}/report/download-and-drive`, {}, {
                 responseType: 'blob',
+                withCredentials: true,
                 timeout: 120000,
             });
 
@@ -361,8 +356,8 @@ const inspectionService = {
         }
     },
 
-    async deletePhoto(photoId: string): Promise<void> {
-        await apiClient.delete(`/photos/${photoId}`);
+    async deletePhoto(photoId: string, expectedUpdatedAt: string): Promise<void> {
+        await apiClient.delete(`/photos/${photoId}`, { params: { expectedUpdatedAt } });
     },
 
     async updateExecutionPhoto(id: string, photoId: string, data: UpdateInspectionPhotoDto): Promise<InspectionPhoto> {

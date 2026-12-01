@@ -8,7 +8,7 @@ Pendiente para activar push real:
 2. Generar y guardar `VAPID_PUBLIC_KEY` y `VAPID_PRIVATE_KEY`.
 3. Crear endpoint backend para guardar `PushSubscription` por usuario/dispositivo.
 4. Solicitar permiso del navegador desde frontend.
-5. Enviar push desde backend o n8n cuando existan eventos de negocio.
+5. Integrar un proveedor Web Push en el backend cuando se implemente ese canal. Por ahora los avisos llegan dentro de CURIEL o por SMTP.
 
 Datos recomendados para futura tabla de subscriptions:
 

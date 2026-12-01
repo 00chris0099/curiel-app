@@ -14,7 +14,9 @@ const validateJoi = (schema, source = 'body') => {
             const errors = error.details.map((detail) => ({
                 field: detail.path.join('.'),
                 message: detail.message,
-                value: detail.context?.value
+                ...(!detail.path.some((part) => /password|token|secret/i.test(String(part)))
+                    ? { value: detail.context?.value }
+                    : {})
             }));
 
             return res.status(422).json({

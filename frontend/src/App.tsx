@@ -1,9 +1,12 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { OfflineSyncRunner } from './hooks/useOfflineSync';
+import { ProtectUnsavedPhotos, UnsavedPhotoRecovery } from './components/UnsavedPhotoRecovery';
 import { Toaster } from 'react-hot-toast';
 import { useEffect, useState, Suspense, lazy, type ReactNode } from 'react';
 import { useAuthStore } from './store/authStore';
 import { useThemeStore } from './store/themeStore';
 import { PrivateRoute } from './auth/PrivateRoute';
+import { SESSION_KEY, SESSION_TRANSITION, isSessionCurrent } from './auth/sessionIdentity';
 import { Navbar } from './components/Navbar';
 import { Sidebar } from './components/Sidebar';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -11,7 +14,6 @@ import { Login } from './pages/Login';
 import { ForgotPassword } from './pages/ForgotPassword';
 import { ResetPassword } from './pages/ResetPassword';
 import { NotFound } from './pages/NotFound';
-import { usePrefetchCriticalData } from './hooks/usePrefetchCriticalData';
 
 const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m.Dashboard })));
 const Profile = lazy(() => import('./pages/Profile').then(m => ({ default: m.Profile })));
@@ -37,11 +39,6 @@ const PageLoader = () => (
   </div>
 );
 
-const PrefetchData = () => {
-  usePrefetchCriticalData();
-  return null;
-};
-
 const DashboardLayout = ({ children }: { children: ReactNode }) => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
@@ -60,6 +57,7 @@ const DashboardLayout = ({ children }: { children: ReactNode }) => {
 
         <main className="p-4 sm:p-6">
           <div className="mx-auto w-full max-w-7xl">
+            <UnsavedPhotoRecovery />
             {children}
           </div>
         </main>
@@ -74,11 +72,17 @@ function App() {
 
   useEffect(() => {
     loadUser();
+    const onStorage = (event: StorageEvent) => {
+      if ((event.key === SESSION_KEY || event.key === null) && event.newValue !== SESSION_TRANSITION && !isSessionCurrent()) window.location.reload();
+    };
+    window.addEventListener('storage', onStorage);
+    return () => window.removeEventListener('storage', onStorage);
   }, [loadUser]);
 
   return (
     <BrowserRouter>
-      <PrefetchData />
+      <OfflineSyncRunner />
+      <ProtectUnsavedPhotos />
       <Toaster
         position="top-right"
         toastOptions={{
@@ -124,8 +128,8 @@ function App() {
           <Route path="/clients/:id" element={<PrivateRoute allowedRoles={['admin']}><DashboardLayout><ErrorBoundary><ClientDetail /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
           <Route path="/inspections" element={<PrivateRoute><DashboardLayout><ErrorBoundary><Inspections /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
           <Route path="/inspections/:id" element={<PrivateRoute><DashboardLayout><ErrorBoundary><InspectionDetail /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
-          <Route path="/inspections/:id/execute" element={<PrivateRoute allowedRoles={['admin', 'arquitecto', 'supervisor', 'inspector']}><DashboardLayout><ErrorBoundary backHref="/inspections"><InspectionExecution /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
-          <Route path="/inspections/:id/execute/areas/:areaId" element={<PrivateRoute allowedRoles={['admin', 'arquitecto', 'supervisor', 'inspector']}><DashboardLayout><ErrorBoundary backHref="/inspections"><InspectionAreaDetail /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
+          <Route path="/inspections/:id/execute" element={<PrivateRoute allowedRoles={['admin', 'arquitecto', 'inspector']}><DashboardLayout><ErrorBoundary backHref="/inspections"><InspectionExecution /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
+          <Route path="/inspections/:id/execute/areas/:areaId" element={<PrivateRoute allowedRoles={['admin', 'arquitecto', 'inspector']}><DashboardLayout><ErrorBoundary backHref="/inspections"><InspectionAreaDetail /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
           <Route path="/inspections/create" element={<PrivateRoute allowedRoles={['admin', 'arquitecto', 'supervisor']}><DashboardLayout><ErrorBoundary><CreateInspection /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
           <Route path="/supervisor" element={<PrivateRoute allowedRoles={['supervisor', 'admin']}><DashboardLayout><ErrorBoundary><SupervisorDashboard /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
           <Route path="/alerts" element={<PrivateRoute allowedRoles={['supervisor', 'admin']}><DashboardLayout><ErrorBoundary><Alerts /></ErrorBoundary></DashboardLayout></PrivateRoute>} />

@@ -8,6 +8,12 @@ const generateApiKey = (type = 'api_key') => {
     return `${prefix}${random}`;
 };
 
+const publicKeyData = ({ key, ...metadata }) => ({
+    ...metadata,
+    keyPreview: `${key.slice(0, 12)}...${key.slice(-4)}`,
+    isExpired: metadata.expiresAt ? new Date(metadata.expiresAt) < new Date() : false,
+});
+
 class ApiKeyService {
     async getAll(filters = {}) {
         const { search, type, isActive, page = 1, limit = 50 } = filters;
@@ -45,14 +51,8 @@ class ApiKeyService {
             prisma.admin.apiKey.count({ where }),
         ]);
 
-        const masked = keys.map((k) => ({
-            ...k,
-            keyPreview: k.key.substring(0, 12) + '...' + k.key.substring(k.key.length - 4),
-            isExpired: k.expiresAt ? new Date(k.expiresAt) < new Date() : false,
-        }));
-
         return {
-            keys: masked,
+            keys: keys.map(publicKeyData),
             pagination: {
                 total,
                 page,
@@ -65,10 +65,7 @@ class ApiKeyService {
     async getById(id) {
         const key = await prisma.admin.apiKey.findUnique({ where: { id } });
         if (!key) throw new AppError('API key no encontrada', 404, 'NOT_FOUND');
-        return {
-            ...key,
-            keyPreview: key.key.substring(0, 12) + '...' + key.key.substring(key.key.length - 4),
-        };
+        return publicKeyData(key);
     }
 
     async create(data, userId) {
@@ -88,10 +85,7 @@ class ApiKeyService {
             },
         });
 
-        return {
-            ...created,
-            keyPreview: created.key.substring(0, 12) + '...' + created.key.substring(created.key.length - 4),
-        };
+        return { ...publicKeyData(created), key };
     }
 
     async update(id, data) {
@@ -108,7 +102,7 @@ class ApiKeyService {
             },
         });
 
-        return updated;
+        return publicKeyData(updated);
     }
 
     async delete(id) {

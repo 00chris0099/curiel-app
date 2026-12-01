@@ -234,12 +234,9 @@ SENTRY_DSN=...
 3. Configura las variables de entorno
 4. Las fotos se subiran automaticamente
 
-### 5.4 Configurar n8n
+### 5.4 Configurar correo y tareas del servidor
 
-1. Instala n8n (Docker o nube)
-2. Importa los workflows de `n8n-workflows/`
-3. Configura los webhooks
-4. Prueba las automatizaciones
+Consulta la [guía de EasyPanel](../DEPLOY_EASYPANEL.md) para SMTP, recordatorios, entrega de informes y copias programadas.
 
 ---
 

@@ -5,16 +5,24 @@ import { getApiErrorMessage } from '../api/axios';
 import { Loader } from '../components/Loader';
 import { type CustomIconName } from '../components/CustomIcon';
 import ConnectionStatus from '../components/ConnectionStatus';
+import OfflineConflictControl from '../components/OfflineConflictControl';
 import { useOfflineSync } from '../hooks/useOfflineSync';
+import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
+import { fieldsChanged, photoFields } from '../utils/offlineEdits';
+import { getManualOnline } from '../hooks/useOnlineStatus';
 import inspectionService from '../services/inspection.service';
+import { loadFieldExecution } from '../services/fieldExecution.service';
+import { saveFieldCapture } from '../services/fieldCapture.service';
+import { downloadPhotoCopy } from '../utils/unsavedPhotos';
+import syncService from '../services/sync.service';
 import { useAuthStore } from '../store/authStore';
 import { useConfirmDialog } from '../components/common/useConfirmDialog';
 import type {
     CreateInspectionAreaDto,
-    CreateInspectionObservationDto,
     InspectionArea,
     InspectionExecutionData,
     UpdateInspectionAreaDto,
+    UpdateInspectionExecutionSummaryDto,
 } from '../types';
 import {
     canApproveInspectionReport,
@@ -25,12 +33,13 @@ import { parseDepartmentInspectionNotes } from '../utils/inspectionMetadata';
 import {
     addSyncQueueItem,
     createLocalId,
-    fileToDataUrl,
-    getInspectionQueueItems,
-    getExecutionSnapshot,
+    getExecutionDraft,
+    getOfflinePhotoPreviews,
+    prepareOfflinePhotos,
+    saveExecutionDraft,
+    clearExecutionDraft,
     mergeExecutionWithQueue,
-    saveExecutionSnapshot,
-    removeSyncQueueItemByClientId,
+    isCompletionItem,
     type OfflineSyncItem,
 } from '../utils/offlineDb';
 import {
@@ -53,75 +62,112 @@ export const InspectionExecution = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
     const { user } = useAuthStore();
+    const accountId = user?.id || '';
     const { confirm, ConfirmDialog } = useConfirmDialog();
-    const [execution, setExecution] = useState<InspectionExecutionData | null>(null);
+    const [loadedExecution, setLoadedExecution] = useState<{ scope: string; data: InspectionExecutionData } | null>(null);
+    const activeLoad = useRef<AbortController | null>(null);
+    const localRefresh = useRef<AbortController | null>(null);
+    const cancelLoads = useCallback(() => {
+        activeLoad.current?.abort();
+        localRefresh.current?.abort();
+    }, []);
     const [isLoading, setIsLoading] = useState(true);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [busyAction, setBusyAction] = useState<string | null>(null);
-    const [summaryForm, setSummaryForm] = useState<SummaryFormState>(emptySummaryForm);
+    const [summaryDraft, setSummaryDraft] = useState<SummaryFormState | null>(null);
+    const [metricDraft, setMetricDraft] = useState<string | null>(null);
+    const [draftExpected, setDraftExpected] = useState<UpdateInspectionExecutionSummaryDto['expected']>();
+    const draftScope = `${accountId}:${id || ''}`;
+    const execution = loadedExecution?.scope === draftScope ? loadedExecution.data : null;
+    const [restoredDraftScope, setRestoredDraftScope] = useState('');
+    const draftWrite = useRef(Promise.resolve());
+    const submitting = useRef(false);
     const [queueItems, setQueueItems] = useState<OfflineSyncItem[]>([]);
+    const [previewRevision, setPreviewRevision] = useState(0);
+    const preparingPhotos = useRef<AbortController | null>(null);
 
-    const loadExecution = useCallback(async (isInitialLoad = false) => {
+    const loadExecution = useCallback(async (isInitialLoad = false, preferSnapshot = false) => {
         if (!id) {
             navigate('/inspections', { replace: true });
             return;
         }
 
+        const slot = preferSnapshot ? localRefresh : activeLoad;
+        slot.current?.abort();
+        if (!preferSnapshot) localRefresh.current?.abort();
+        const controller = new AbortController();
+        slot.current = controller;
         if (isInitialLoad) {
             setIsLoading(true);
         }
         setErrorMessage(null);
 
         try {
-            let remoteExecution: InspectionExecutionData | null = null;
-
-            if (navigator.onLine) {
-                try {
-                    remoteExecution = await inspectionService.getExecution(id);
-                    await saveExecutionSnapshot(id, remoteExecution);
-                } catch (remoteError) {
-                    const snapshot = await getExecutionSnapshot(id);
-                    if (!snapshot?.data) {
-                        throw remoteError;
-                    }
-                    remoteExecution = snapshot.data;
-                }
-            } else {
-                const snapshot = await getExecutionSnapshot(id);
-                if (!snapshot?.data) {
-                    throw new Error('No hay datos guardados offline para esta inspección');
-                }
-                remoteExecution = snapshot.data;
-            }
-
-            const pendingQueueItems = await getInspectionQueueItems(id);
-            setQueueItems(pendingQueueItems);
-            const mergedExecution = mergeExecutionWithQueue(remoteExecution, pendingQueueItems);
-
-            setExecution(mergedExecution);
+            await loadFieldExecution({
+                accountId, inspectionId: id, online: navigator.onLine && getManualOnline(),
+                localOnly: preferSnapshot, signal: controller.signal,
+                present: (data, pending) => {
+                    setQueueItems(pending);
+                    setLoadedExecution({ scope: draftScope, data: mergeExecutionWithQueue(data, pending) });
+                    setIsLoading(false);
+                },
+            });
         } catch (error: unknown) {
+            if (controller.signal.aborted) return;
+            if (!preferSnapshot) localRefresh.current?.abort();
             const message = getApiErrorMessage(error, 'No se pudo cargar la ejecución de la inspección');
-            setExecution(null);
+            setLoadedExecution(null);
             setErrorMessage(message);
             toast.error(message);
         } finally {
-            setIsLoading(false);
+            if (!controller.signal.aborted) setIsLoading(false);
         }
-    }, [id, navigate]);
+    }, [accountId, draftScope, id, navigate]);
 
     const {
-        isOnline,
+        effectiveOnline: isOnline,
         pendingCount,
         isSyncing,
+        serverConfirmed,
         syncNow,
         refreshPendingCount,
     } = useOfflineSync(id, async () => {
-        await loadExecution();
+        await loadExecution(false, true);
     });
 
     useEffect(() => {
-        loadExecution(true);
-    }, [loadExecution]);
+        void loadExecution(true);
+        return cancelLoads;
+    }, [loadExecution, cancelLoads]);
+
+    useEffect(() => {
+        if (!id || !accountId) return;
+        let active = true;
+        void draftWrite.current.then(() => getExecutionDraft(accountId, id)).catch(() => undefined).then(draft => {
+            if (!active) return;
+            const form = draft?.summaryForm;
+            const status = form?.reportStatus;
+            setSummaryDraft(typeof form?.generalConclusion === 'string' && typeof form.finalRecommendations === 'string'
+                && (status === 'borrador' || status === 'listo_para_revision' || status === 'aprobado')
+                ? { generalConclusion: form.generalConclusion, finalRecommendations: form.finalRecommendations, reportStatus: status }
+                : null);
+            setMetricDraft(typeof draft?.metricNotes === 'string' ? draft.metricNotes : null);
+            setDraftExpected(draft?.expected);
+            setRestoredDraftScope(draftScope);
+        });
+        return () => { active = false; };
+    }, [accountId, draftScope, id]);
+
+    useEffect(() => {
+        if (!id || !accountId || draftScope !== restoredDraftScope) return;
+        draftWrite.current = draftWrite.current.then(() => summaryDraft || metricDraft !== null
+            ? saveExecutionDraft(accountId, {
+                inspectionId: id, summaryForm: summaryDraft ? { ...summaryDraft } : undefined,
+                metricNotes: metricDraft, expected: draftExpected, updatedAt: new Date().toISOString(),
+            })
+            : clearExecutionDraft(accountId, id))
+            .catch(() => { toast.error('No se pudo guardar el borrador local. Guarda los cambios antes de salir.', { id: 'draft-storage' }); });
+    }, [accountId, draftExpected, draftScope, id, metricDraft, restoredDraftScope, summaryDraft]);
 
     const prevIsOnlineRef = useRef(isOnline);
     useEffect(() => {
@@ -133,25 +179,22 @@ export const InspectionExecution = () => {
 
     const areas = useMemo(() => Array.isArray(execution?.areas) ? execution.areas : [], [execution?.areas]);
     const observations = useMemo(() => Array.isArray(execution?.observations) ? execution.observations : [], [execution?.observations]);
-    const photos = useMemo(() => Array.isArray(execution?.photos) ? execution.photos : [], [execution?.photos]);
+    const sourcePhotos = useMemo(() => Array.isArray(execution?.photos) ? execution.photos : [], [execution?.photos]);
+    useEffect(() => () => { preparingPhotos.current?.abort(); }, [draftScope]);
+    const photoSource = useOfflinePhotoDisplay(accountId, id, sourcePhotos, queueItems, isOnline, previewRevision);
+    const photos = sourcePhotos.map(photo => ({ ...photo, url: photoSource(photo) || '' }));
     const summary = execution?.summary ?? null;
     const inspection = execution?.inspection || null;
     const canApproveReport = canApproveInspectionReport(user || null);
-    const canEditExecutionContent = canManageExecutionContent(inspection, user || null);
+    const pendingCompletion = queueItems.find(isCompletionItem);
+    const canEditExecutionContent = draftScope === restoredDraftScope && !pendingCompletion && canManageExecutionContent(inspection, user || null);
     const canCompleteExecution = canSendExecutionToReview(inspection, user || null);
 
-    useEffect(() => {
-        if (!summary) {
-            setSummaryForm(emptySummaryForm);
-            return;
-        }
-
-        setSummaryForm({
-            generalConclusion: summary.generalConclusion || '',
-            finalRecommendations: summary.finalRecommendations || '',
-            reportStatus: summary.reportStatus,
-        });
-    }, [summary]);
+    const summaryForm = summaryDraft ?? (summary ? {
+        generalConclusion: summary.generalConclusion || '',
+        finalRecommendations: summary.finalRecommendations || '',
+        reportStatus: summary.reportStatus,
+    } : emptySummaryForm);
     const getEntitySyncState = useCallback((entityType: OfflineSyncItem['entityType'], entityId: string) => {
         const related = queueItems.find((item) => item.entityType === entityType && (
             ('clientId' in item && item.clientId === entityId)
@@ -162,22 +205,25 @@ export const InspectionExecution = () => {
     }, [queueItems]);
 
     const withBusyAction = async (action: string, callback: () => Promise<void>) => {
+        if (submitting.current) return false;
+        submitting.current = true;
         setBusyAction(action);
         try {
             await callback();
+            return true;
+        } catch (error) {
+            toast.error(getApiErrorMessage(error, 'No se pudo guardar el cambio'));
+            return false;
         } finally {
+            submitting.current = false;
             setBusyAction(null);
         }
     };
 
-    const queueMutation = async (
-        item: Parameters<typeof addSyncQueueItem>[0],
-        _preferredAreaId?: string | null,
-        _successMessage = 'Guardado offline'
-    ) => {
-        await addSyncQueueItem(item);
+    const queueMutation = async (item: Parameters<typeof addSyncQueueItem>[1]) => {
+        await addSyncQueueItem(accountId, item);
+        await loadExecution(false, true);
         await refreshPendingCount();
-        await loadExecution();
     };
 
     const handleCreateDefaultAreas = async () => {
@@ -189,13 +235,14 @@ export const InspectionExecution = () => {
                 const missingAreas = defaultAreaDefinitions.filter((definition) => !existingNames.has(String(definition.name || '').trim().toUpperCase()));
 
                 for (const definition of missingAreas) {
-                    await addSyncQueueItem({
+                    await addSyncQueueItem(accountId, {
                         inspectionId: id,
                         entityType: 'area',
                         action: 'create',
                         clientId: createLocalId('local-area'),
                         data: {
                             name: definition.name,
+                            syncKey: `default:${definition.name.trim().toUpperCase()}`,
                             category: definition.category,
                             status: 'pendiente',
                         },
@@ -203,7 +250,7 @@ export const InspectionExecution = () => {
                 }
 
                 await refreshPendingCount();
-                await loadExecution();
+                await loadExecution(false, true);
                 return;
             }
 
@@ -212,11 +259,10 @@ export const InspectionExecution = () => {
         });
     };
 
-    const handleCreateArea = async (form: AreaFormState) => {
-        if (!id) return;
+    const handleCreateArea = async (form: AreaFormState, clientId: string) => {
+        if (!id) return false;
 
-        await withBusyAction('create-area', async () => {
-            const clientId = createLocalId('local-area');
+        return withBusyAction('create-area', async () => {
             const payload: CreateInspectionAreaDto = {
                 name: form.name.trim().toUpperCase(),
                 category: form.category.trim() || 'interior',
@@ -231,38 +277,28 @@ export const InspectionExecution = () => {
                 inspectionId: id,
                 entityType: 'area',
                 action: 'create',
+                id: 'area:' + clientId,
                 clientId,
                 data: payload,
-            }, clientId, 'Área guardada offline');
+            });
         });
     };
 
-    const handleUpdateArea = async (areaId: string, form: AreaFormState) => {
-        if (!id) return;
-
-        await withBusyAction(`update-area-${areaId}`, async () => {
-            const payload: UpdateInspectionAreaDto = {
-                name: form.name.trim().toUpperCase(),
-                category: form.category.trim() || 'interior',
-                lengthM: form.lengthM ? Number(form.lengthM) : null,
-                widthM: form.widthM ? Number(form.widthM) : null,
-                ceilingHeightM: form.ceilingHeightM ? Number(form.ceilingHeightM) : null,
-                status: form.status,
-                notes: form.notes.trim() || undefined,
-            };
-
-            await queueMutation({
-                inspectionId: id,
-                entityType: 'area',
-                action: 'update',
-                targetId: areaId,
-                data: payload,
-            }, areaId, 'Área actualizada offline');
+    const handleUpdateArea = async (areaId: string, form: AreaFormState, base: NonNullable<UpdateInspectionAreaDto['expected']>, initialM2: string) => {
+        if (!id) return false;
+        return withBusyAction(`update-area-${areaId}`, async () => {
+            const data = fieldsChanged(base, {
+                name: form.name.trim().toUpperCase(), category: form.category.trim() || 'interior',
+                ...(form.lengthM !== initialM2 ? { lengthM: form.lengthM ? Number(form.lengthM) : null, widthM: form.lengthM ? 1 : null } : {}),
+                status: form.status, notes: form.notes.trim() || null,
+            });
+            if (data) await queueMutation({ inspectionId: id, entityType: 'area', action: 'update', targetId: areaId, data });
         });
     };
 
     const handleDeleteArea = async (area: InspectionArea) => {
         if (!id) return;
+        if (!await confirmDelete('el área')) return;
 
         await withBusyAction(`delete-area-${area.id}`, async () => {
             await queueMutation({
@@ -270,46 +306,14 @@ export const InspectionExecution = () => {
                 entityType: 'area',
                 action: 'delete',
                 targetId: area.id,
-            }, null, 'Área eliminada offline');
-        });
-    };
-
-    const handleSaveObservation = async (form: { areaId: string; title: string; description: string; severity: string; type: string; status: string }, editingId?: string) => {
-        if (!id) return;
-
-        await withBusyAction('save-observation', async () => {
-            const clientId = createLocalId('local-observation');
-            const payload = {
-                areaId: form.areaId || areas[0]?.id || '',
-                title: form.title.trim(),
-                description: form.description.trim(),
-                severity: form.severity as 'leve' | 'media' | 'alta' | 'critica',
-                type: form.type as 'humedad' | 'electrico' | 'sanitario' | 'acabados' | 'carpinteria' | 'estructura' | 'seguridad' | 'otro',
-                status: form.status as 'pendiente' | 'corregido' | 'requiere_revision',
-            };
-
-            if (editingId) {
-                await queueMutation({
-                    inspectionId: id,
-                    entityType: 'observation',
-                    action: 'update',
-                    targetId: editingId,
-                    data: payload,
-                }, null, 'Observación guardada offline');
-            } else {
-                await queueMutation({
-                    inspectionId: id,
-                    entityType: 'observation',
-                    action: 'create',
-                    clientId,
-                    data: payload,
-                }, null, 'Observación guardada offline');
-            }
+                expectedUpdatedAt: area.id.startsWith('local-') ? undefined : area.updatedAt,
+            });
         });
     };
 
     const handleDeleteObservation = async (observationId: string) => {
-        if (!id) return;
+        const observation = observations.find(item => item.id === observationId);
+        if (!id || !observation || !await confirmDelete('la observación')) return;
 
         await withBusyAction(`delete-observation-${observationId}`, async () => {
             await queueMutation({
@@ -317,43 +321,21 @@ export const InspectionExecution = () => {
                 entityType: 'observation',
                 action: 'delete',
                 targetId: observationId,
-            }, null, 'Observación eliminada offline');
+                expectedUpdatedAt: observation.id.startsWith('local-') ? undefined : observation.updatedAt,
+            });
         });
     };
 
-    const handleSaveMetric = async (text: string) => {
-        if (!id) return;
-
+    const handleSaveMetric = async () => {
+        if (!id || metricDraft === null) return;
         await withBusyAction('save-metric', async () => {
-            const existingMetric = observations.find((o) => o.areaId === 'metrico');
-
-            const payload: CreateInspectionObservationDto = {
-                areaId: 'metrico',
-                title: 'Observaciones Métricas',
-                description: text,
-                severity: 'leve',
-                type: 'otro',
-                status: 'pendiente',
-            };
-
-            if (existingMetric) {
-                await queueMutation({
-                    inspectionId: id,
-                    entityType: 'observation',
-                    action: 'update',
-                    targetId: existingMetric.id,
-                    data: payload,
-                }, null, 'Métrica guardada offline');
-            } else {
-                const clientId = createLocalId('local-observation');
-                await queueMutation({
-                    inspectionId: id,
-                    entityType: 'observation',
-                    action: 'create',
-                    clientId,
-                    data: payload,
-                }, null, 'Métrica guardada offline');
-            }
+            await queueMutation({
+                inspectionId: id,
+                entityType: 'summary',
+                action: 'upsert',
+                data: { metricNotes: metricDraft.trim() || null, expected: { metricNotes: draftExpected?.metricNotes === undefined ? (summary?.metricNotes ?? null) : draftExpected.metricNotes } },
+            });
+            setMetricDraft((current) => current === metricDraft ? null : current);
         });
     };
 
@@ -367,53 +349,40 @@ export const InspectionExecution = () => {
                 entityType: 'summary',
                 action: 'upsert',
                 data: {
-                    generalConclusion: summaryForm.generalConclusion.trim() || undefined,
-                    finalRecommendations: summaryForm.finalRecommendations.trim() || undefined,
+                    generalConclusion: summaryForm.generalConclusion.trim() || null,
+                    finalRecommendations: summaryForm.finalRecommendations.trim() || null,
                     reportStatus: summaryForm.reportStatus,
+                    expected: draftExpected ?? (summary ? {
+                        generalConclusion: summary.generalConclusion ?? null,
+                        finalRecommendations: summary.finalRecommendations ?? null,
+                        reportStatus: summary.reportStatus,
+                    } : undefined),
                 },
-            }, null, 'Resumen guardado offline');
+            });
+            setSummaryDraft((current) => current === summaryDraft ? null : current);
         });
     };
 
     const handleUploadPhoto = async (
-        event: FormEvent<HTMLFormElement>,
-        type: string,
+        type: 'edificio' | 'plano' | 'area',
         caption: string,
         file: File | null,
         areaId?: string
     ) => {
-        event.preventDefault();
-        if (!id) return;
+        if (!id) return false;
 
         if (!file) {
             toast.error('Debes seleccionar una imagen');
-            return;
+            return false;
         }
 
-        // Evitar doble envío: si ya se está subiendo una foto, ignorar el segundo disparo.
-        if (busyAction?.startsWith('photo-')) {
-            return;
+        if (type === 'area' && !areaId) {
+            toast.error('Selecciona el área a la que pertenece la foto');
+            return false;
         }
 
-        await withBusyAction(`photo-${type}`, async () => {
-            const previewUrl = await fileToDataUrl(file as Blob);
-            const clientId = createLocalId('local-photo');
-            await queueMutation({
-                inspectionId: id,
-                entityType: 'photo',
-                action: 'create',
-                clientId,
-                data: {
-                    type: type === 'observacion' ? 'area' : type as 'edificio' | 'plano' | 'area' | 'general',
-                    caption: caption.trim() || undefined,
-                    areaId,
-                    clientId,
-                },
-                file,
-                fileName: file?.name,
-                fileType: file?.type,
-                previewUrl,
-            }, null, 'Foto guardada offline');
+        return saveFieldCapture(accountId, id, file, { type, areaId, caption: caption.trim() || undefined }, () => {
+            toast.success('Foto guardada en este equipo.');
         });
     };
 
@@ -443,59 +412,67 @@ export const InspectionExecution = () => {
             const reportStatus = canApproveReport && summaryForm.reportStatus === 'aprobado'
                 ? 'aprobado'
                 : 'listo_para_revision';
-
             await queueMutation({
                 inspectionId: id,
-                entityType: 'summary',
+                entityType: 'completion',
                 action: 'upsert',
                 data: {
-                    generalConclusion: summaryForm.generalConclusion.trim() || undefined,
-                    finalRecommendations: summaryForm.finalRecommendations.trim() || undefined,
+                    completionId: crypto.randomUUID(),
                     reportStatus,
+                    expected: draftExpected,
+                    ...(summaryDraft ? {
+                        generalConclusion: summaryForm.generalConclusion.trim() || null,
+                        finalRecommendations: summaryForm.finalRecommendations.trim() || null,
+                    } : {}),
+                    ...(metricDraft !== null ? { metricNotes: metricDraft.trim() || null } : {}),
                 },
-            }, null, 'Resumen guardado offline');
-
-            await queueMutation({
-                inspectionId: id,
-                entityType: 'status',
-                action: 'upsert',
-                data: {
-                    status: 'lista_revision',
-                },
-            }, null, 'Cambio de estado guardado offline');
-
-            if (isOnline) {
-                await loadExecution();
-            }
+            });
+            toast.success('Solicitud guardada. Se enviará cuando el servidor confirme todos los cambios.');
         });
     };
 
+    const confirmDelete = (subject: string) => confirm({
+        title: `¿Eliminar ${subject}?`,
+        message: 'El servidor comprobará que el registro no haya cambiado antes de borrarlo.',
+        confirmText: 'Eliminar', cancelText: 'Cancelar', variant: 'danger',
+    });
+
     const handleDeletePhoto = async (photoId: string) => {
-        try {
-            if (photoId.startsWith('local-')) {
-                await removeSyncQueueItemByClientId(photoId);
-                await loadExecution();
-                return;
-            }
-            await inspectionService.deletePhoto(photoId);
-            await loadExecution();
-        } catch (error: unknown) {
-            toast.error(getApiErrorMessage(error, 'No se pudo eliminar la foto'));
-        }
+        const photo = sourcePhotos.find(item => item.id === photoId);
+        if (!id || !photo || !await confirmDelete('la foto')) return;
+        await withBusyAction('delete-photo', () => queueMutation({
+            inspectionId: id, entityType: 'photo', action: 'delete', targetId: photoId,
+            expectedUpdatedAt: photo.id.startsWith('local-') ? undefined : photo.updatedAt,
+        }));
     };
 
     const handleSetMainPhoto = async (photoId: string, isMain: boolean) => {
-        if (!id) return;
+        const photo = sourcePhotos.find(item => item.id === photoId);
+        if (!id || !photo) return;
+        const data = fieldsChanged(photoFields(photo), { isMain });
+        if (!data) return;
+        await withBusyAction('main-photo', () => queueMutation({
+            inspectionId: id, entityType: 'photo', action: 'update', targetId: photoId, data,
+        }));
+    };
 
-        try {
-            if (photoId.startsWith('local-')) {
-                return;
-            }
-            await inspectionService.updateExecutionPhoto(id, photoId, { isMain });
+    const handleDiscardChange = async (item: OfflineSyncItem) => {
+        const completion = isCompletionItem(item);
+        const confirmed = await confirm({
+            title: completion ? 'Cancelar envío pendiente' : 'Descartar cambio local',
+            message: completion
+                ? 'La evidencia guardada se conserva. Podrás volver a enviar la inspección.'
+                : 'Se quitará este cambio de la cola. Los cambios ya recibidos por el servidor se conservan.',
+            confirmText: completion ? 'Cancelar envío' : 'Descartar cambio',
+            cancelText: 'Volver',
+            variant: 'info',
+        });
+        if (!confirmed) return;
+        await withBusyAction('discard-change', async () => {
+            await syncService.discardChange(accountId, item.id);
+            await refreshPendingCount();
             await loadExecution();
-        } catch (error: unknown) {
-            toast.error(getApiErrorMessage(error, 'No se pudo marcar la foto principal'));
-        }
+        });
     };
 
     if (isLoading) {
@@ -551,7 +528,7 @@ export const InspectionExecution = () => {
         { id: 'edificio', title: 'Edificio', icon: 'buildings', count: photos.filter((p) => p.type === 'edificio').length },
         { id: 'plano', title: 'Foto Plano', icon: 'ruler', count: photos.filter((p) => p.type === 'plano').length },
         { id: 'areas', title: 'Áreas', icon: 'rooms', count: areas.length },
-        { id: 'obs_metrica', title: 'Obs. Métrica', icon: 'note-pencil', count: observations.filter((o) => o.areaId === 'metrico').length },
+        { id: 'obs_metrica', title: 'Obs. Métrica', icon: 'note-pencil', count: (metricDraft ?? summary?.metricNotes) ? 1 : 0 },
         { id: 'observaciones', title: 'Observaciones', icon: 'rooms', count: observations.filter((o) => o.areaId !== 'metrico' && o.areaId !== 'consideraciones').length },
         { id: 'consideraciones', title: 'Consideraciones', icon: 'note-pencil', count: 0 },
     ];
@@ -559,10 +536,59 @@ export const InspectionExecution = () => {
     return (
         <div className="flex min-h-[calc(100vh-8rem)] flex-col pb-24 lg:pb-10">
             <ConfirmDialog />
+            {sourcePhotos.length > 0 && (
+                <div className="mb-3 flex items-center justify-between gap-2 text-sm">
+                    {isOnline ? (
+                        <button type="button" className="btn btn-secondary" disabled={Boolean(busyAction)} onClick={() => {
+                            void withBusyAction('offline-photos', async () => {
+                                const controller = new AbortController();
+                                preparingPhotos.current = controller;
+                                try {
+                                    await prepareOfflinePhotos(accountId, sourcePhotos, controller.signal);
+                                    if (controller.signal.aborted) return;
+                                    const saved = await getOfflinePhotoPreviews(accountId, sourcePhotos);
+                                    setPreviewRevision(rev => rev + 1);
+                                    toast.success(`${saved.size} de ${sourcePhotos.length} fotos guardadas para consulta sin conexión`);
+                                } finally {
+                                    if (preparingPhotos.current === controller) preparingPhotos.current = null;
+                                }
+                            });
+                        }}>{busyAction === 'offline-photos' ? 'Guardando fotos…' : 'Guardar fotos para usar sin conexión'}</button>
+                    ) : (
+                        <p role="status">Algunas fotos pueden requerir conexión si no se guardaron antes en este equipo.</p>
+                    )}
+                </div>
+            )}
+            {(pendingCompletion || queueItems.some((item) => item.syncStatus === 'failed')) && (
+                <div className="card mb-3 space-y-2 px-4 py-3 text-sm" role="status">
+                    {pendingCompletion && (
+                        <div className="flex items-center justify-between gap-3">
+                            <span>Envío guardado en este equipo. Se confirmará al sincronizar toda la evidencia.</span>
+                            <button type="button" className="btn btn-secondary" disabled={isSyncing}
+                                onClick={() => handleDiscardChange(pendingCompletion)}>Cancelar envío</button>
+                        </div>
+                    )}
+                    {queueItems.filter((item) => item.syncStatus === 'failed').map((item) => (
+                        <div key={item.id} className="flex items-center justify-between gap-3">
+                            <span className="text-red-700 dark:text-red-300">{item.errorMessage || 'Cambio pendiente de reintento'}</span>
+                            {!isCompletionItem(item) && (
+                                <div className="flex flex-wrap gap-2">
+                                    <OfflineConflictControl accountId={accountId} item={item} />
+                                    {item.entityType === 'photo' && item.action === 'create' && item.file &&
+                                        <button type="button" className="btn btn-secondary" onClick={() => downloadPhotoCopy(item.file!, item.fileName || 'foto')}>Guardar una copia</button>}
+                                    <button type="button" className="btn btn-secondary" disabled={isSyncing}
+                                    onClick={() => handleDiscardChange(item)}>Descartar cambio</button>
+                                </div>
+                            )}
+                        </div>
+                    ))}
+                </div>
+            )}
             {/* 6 Modules Grid */}
             <div className="mt-4 flex-1">
                 <ModuleGrid modules={moduleDefinitions}>
                     <ModuleEdificio
+                        accountId={accountId} inspectionId={id}
                         photos={photos}
                         busyAction={busyAction}
                         canEdit={canEditExecutionContent}
@@ -571,6 +597,7 @@ export const InspectionExecution = () => {
                         onDeletePhoto={handleDeletePhoto}
                     />
                     <ModuleFotoPlano
+                        accountId={accountId} inspectionId={id}
                         photos={photos}
                         busyAction={busyAction}
                         canEdit={canEditExecutionContent}
@@ -579,6 +606,7 @@ export const InspectionExecution = () => {
                         onDeletePhoto={handleDeletePhoto}
                     />
                     <ModuleAreas
+                        accountId={accountId} inspectionId={id}
                         areas={areas}
                         totalSquareMeters={(() => {
                             if (!inspection?.notes) return null;
@@ -595,17 +623,22 @@ export const InspectionExecution = () => {
                     />
                     <ModuleObsMetrica
                         areas={areas}
-                        observations={observations}
+                        metricNotes={metricDraft ?? summary?.metricNotes ?? ''}
+                        hasUnsavedChanges={metricDraft !== null}
                         canEdit={canEditExecutionContent}
+                        onChange={(value) => {
+                            if (metricDraft === null) setDraftExpected(previous => ({ ...previous, metricNotes: summary?.metricNotes ?? null }));
+                            setMetricDraft(value);
+                        }}
                         onSaveMetric={handleSaveMetric}
                     />
                     <ModuleObservaciones
+                        accountId={accountId} inspectionId={id}
                         areas={areas}
                         observations={observations}
                         photos={photos}
                         busyAction={busyAction}
                         canEdit={canEditExecutionContent}
-                        onSaveObservation={handleSaveObservation}
                         onDeleteObservation={handleDeleteObservation}
                         onUploadPhoto={handleUploadPhoto}
                         onDeletePhoto={handleDeletePhoto}
@@ -615,7 +648,14 @@ export const InspectionExecution = () => {
                         summaryForm={summaryForm}
                         busyAction={busyAction}
                         canEdit={canEditExecutionContent}
-                        onSummaryChange={setSummaryForm}
+                        onSummaryChange={(update) => {
+                            if (!summaryDraft) setDraftExpected(previous => ({
+                                ...previous, generalConclusion: summary?.generalConclusion ?? null,
+                                finalRecommendations: summary?.finalRecommendations ?? null,
+                                reportStatus: summary?.reportStatus ?? 'borrador',
+                            }));
+                            setSummaryDraft(current => update(current ?? summaryForm));
+                        }}
                         onSaveSummary={handleSaveSummary}
                     />
                 </ModuleGrid>
@@ -632,16 +672,16 @@ export const InspectionExecution = () => {
                             isSyncing={isSyncing}
                         />
                         <span className="text-xs text-gray-500 dark:text-gray-400">
-                            {pendingCount > 0 ? `${pendingCount} pendiente${pendingCount > 1 ? 's' : ''}` : 'En linea'}
+                            {pendingCount > 0 ? `${pendingCount} por confirmar` : serverConfirmed ? 'Confirmado por el servidor' : isOnline ? 'Sin cambios pendientes' : 'Sin conexión'}
                         </span>
                     </div>
 
                     {/* Terminado button */}
-                    {canCompleteExecution && (
+                    {canCompleteExecution && !pendingCompletion && (
                         <button
                             type="button"
                             onClick={handleCompleteInspection}
-                            disabled={busyAction === 'complete-inspection'}
+                            disabled={Boolean(busyAction)}
                             className="flex items-center gap-2 rounded-xl bg-[#17324a] px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#17324a]/20 transition-all hover:bg-[#1d3d5c] active:scale-[0.97] disabled:opacity-50 dark:bg-primary-600 dark:hover:bg-primary-700"
                         >
                             {busyAction === 'complete-inspection' ? (
@@ -667,7 +707,7 @@ export const InspectionExecution = () => {
             </div>
 
             {/* Desktop: keep terminado in header area but also show connection status */}
-            {canCompleteExecution && (
+            {(canCompleteExecution || pendingCount > 0 || inspection.status === 'lista_revision') && (
                 <div className="mb-4 hidden lg:flex items-center justify-between rounded-xl border border-gray-200 bg-white px-4 py-3 dark:border-gray-700 dark:bg-gray-900">
                     <div className="flex items-center gap-3">
                         <ConnectionStatus
@@ -676,13 +716,13 @@ export const InspectionExecution = () => {
                             isSyncing={isSyncing}
                         />
                         <span className="text-sm text-gray-600 dark:text-gray-400">
-                            {pendingCount > 0 ? `${pendingCount} cambio${pendingCount > 1 ? 's' : ''} pendiente${pendingCount > 1 ? 's' : ''} de sincronizar` : 'Todo sincronizado'}
+                            {pendingCount > 0 ? `${pendingCount} cambio${pendingCount > 1 ? 's' : ''} pendiente${pendingCount > 1 ? 's' : ''} de sincronizar` : inspection.status === 'lista_revision' ? 'Envío confirmado por el servidor' : 'Sin cambios pendientes'}
                         </span>
                     </div>
-                    <button
+                    {canCompleteExecution && !pendingCompletion && <button
                         type="button"
                         onClick={handleCompleteInspection}
-                        disabled={busyAction === 'complete-inspection'}
+                        disabled={Boolean(busyAction)}
                         className="flex items-center gap-2 rounded-xl bg-[#17324a] px-5 py-2.5 text-sm font-semibold text-white shadow-lg shadow-[#17324a]/20 transition-all hover:bg-[#1d3d5c] active:scale-[0.97] disabled:opacity-50 dark:bg-primary-600 dark:hover:bg-primary-700"
                     >
                         {busyAction === 'complete-inspection' ? (
@@ -702,7 +742,7 @@ export const InspectionExecution = () => {
                                 Enviar a revision
                             </>
                         )}
-                    </button>
+                    </button>}
                 </div>
             )}
         </div>

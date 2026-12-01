@@ -1,9 +1,8 @@
 const { prisma } = require('../lib/databases');
 const { AppError } = require('../middlewares/errorHandler');
-const { triggerN8nWebhook } = require('../utils/n8n');
 const notificationService = require('./notificationService');
 const inspectionReportService = require('./inspectionReportService');
-const reportJobQueue = require('./reportJobQueue');
+const inspectionExecutionService = require('./inspectionExecutionService');
 const logger = require('../utils/logger');
 
 const inspectionStatuses = ['pendiente', 'en_proceso', 'lista_revision', 'finalizada', 'cancelada', 'reprogramada'];
@@ -58,15 +57,19 @@ class InspectionService {
         if (status) where.status = status;
         if (inspectorId && (userRole !== 'inspector' || isMasterAdmin)) where.inspectorId = inspectorId;
 
-        if (startDate && endDate) {
-            where.scheduledDate = { gte: new Date(startDate), lte: new Date(endDate) };
+        if (startDate || endDate) {
+            where.scheduledDate = {
+                ...(startDate ? { gte: new Date(startDate) } : {}),
+                ...(endDate ? { lte: new Date(endDate) } : {}),
+            };
         }
 
         if (search) {
             where.OR = [
                 { projectName: { contains: search, mode: 'insensitive' } },
                 { clientName: { contains: search, mode: 'insensitive' } },
-                { address: { contains: search, mode: 'insensitive' } }
+                ...['address', 'city', 'state', 'inspectionType'].map(field =>
+                    ({ [field]: { contains: search, mode: 'insensitive' } }))
             ];
         }
 
@@ -77,7 +80,7 @@ class InspectionService {
                 where,
                 take: parseInt(limit),
                 skip,
-                orderBy: { scheduledDate: 'desc' }
+                orderBy: [{ scheduledDate: 'desc' }, { id: 'desc' }]
             }),
             prisma.inspecciones.inspection.count({ where })
         ]);
@@ -220,10 +223,12 @@ class InspectionService {
             data.inspectorId = updateData.inspectorId;
         }
 
-        return prisma.inspecciones.inspection.update({
-            where: { id: inspectionId },
+        const updated = await prisma.inspecciones.inspection.updateMany({
+            where: { id: inspectionId, updatedAt: inspection.updatedAt, status: { notIn: ['finalizada', 'cancelada'] } },
             data
         });
+        if (!updated.count) throw new AppError('La inspección cambió. Vuelve a cargarla.', 409, 'STATUS_CONFLICT');
+        return prisma.inspecciones.inspection.findUnique({ where: { id: inspectionId } });
     }
 
     async updateInspectionStatus(inspectionId, statusData, userId, userRole, isMasterAdmin = false) {
@@ -265,6 +270,20 @@ class InspectionService {
             reasonCode, comment, scheduledDate, reasonLabel: resolvedReasonLabel
         });
 
+        if (newStatus === 'lista_revision') {
+            const result = await inspectionExecutionService.completeInspection(inspectionId, {}, userId, userRole, isMasterAdmin, {
+                reasonCode, reasonLabel: resolvedReasonLabel, comment, notifyClient, notifyInspector
+            });
+            return { ...result, oldStatus: result.history.fromStatus, newStatus };
+        }
+        if (newStatus === 'finalizada' && oldStatus !== 'lista_revision') {
+            throw new AppError('Envía primero la inspección a revisión con toda su evidencia sincronizada', 400, 'REVIEW_REQUIRED');
+        }
+
+        const shouldNotifyClient = Boolean(notifyClient) && ['finalizada', 'cancelada', 'reprogramada'].includes(newStatus);
+        if (shouldNotifyClient && !inspection.clientEmail) {
+            throw new AppError('Agrega el correo del cliente antes de solicitar el aviso', 400, 'CLIENT_EMAIL_REQUIRED');
+        }
         const normalizedComment = comment?.trim() || null;
         const nextScheduledDate = scheduledDate ? new Date(scheduledDate) : null;
 
@@ -280,10 +299,30 @@ class InspectionService {
 
         let history;
         await prisma.inspecciones.$transaction(async (tx) => {
-            await tx.inspection.update({
-                where: { id: inspectionId },
+            const updated = await tx.inspection.updateMany({
+                where: { id: inspectionId, status: oldStatus, updatedAt: inspection.updatedAt },
                 data: updateFields
             });
+            if (!updated.count) {
+                throw new AppError('El estado cambió. Vuelve a cargar la inspección.', 409, 'STATUS_CONFLICT');
+            }
+            if (newStatus === 'finalizada') {
+                await inspectionExecutionService.assertRequiredReportPhotos(inspectionId, tx);
+                const approval = await tx.inspectionSummary.updateMany({
+                    where: { inspectionId, reportStatus: { in: ['listo_para_revision', 'aprobado'] } },
+                    data: { reportStatus: 'aprobado' }
+                });
+                if (!approval.count) {
+                    throw new AppError('El cierre técnico todavía no está registrado', 400, 'REVIEW_REQUIRED');
+                }
+                const approved = await tx.inspection.findUnique({ where: { id: inspectionId } });
+                if (notifyClient && !approved.clientEmail) throw new AppError('Agrega el correo del cliente antes de solicitar el envío del informe', 400, 'CLIENT_EMAIL_REQUIRED');
+                const snapshot = await inspectionReportService.loadSnapshot(approved, tx);
+                await tx.finalInspectionReport.create({ data: {
+                    inspectionId, version: snapshot.version, snapshot: JSON.parse(JSON.stringify(snapshot.report)),
+                    deliveryTo: notifyClient ? approved.clientEmail : null
+                } });
+            }
 
             history = await tx.inspectionStatusHistory.create({
                 data: {
@@ -294,10 +333,19 @@ class InspectionService {
                     reasonCode: reasonCode || null,
                     reasonLabel: resolvedReasonLabel,
                     comment: normalizedComment,
-                    notifyClient: Boolean(notifyClient),
+                    notifyClient: shouldNotifyClient,
                     notifyInspector: Boolean(notifyInspector)
                 }
             });
+            if (shouldNotifyClient && newStatus !== 'finalizada') {
+                const rescheduled = newStatus === 'reprogramada';
+                const newDate = nextScheduledDate?.toLocaleString('es-PE', { timeZone: 'America/Lima' });
+                await tx.clientStatusEmail.create({ data: {
+                    id: history.id, recipient: inspection.clientEmail,
+                    subject: rescheduled ? 'Tu inspección CURIEL fue reprogramada' : 'Tu inspección CURIEL fue cancelada',
+                    body: rescheduled ? `Tu inspección se reprogramó para el ${newDate} (hora de Lima).` : 'Tu inspección CURIEL se canceló. Contáctanos si necesitas volver a programarla.'
+                } });
+            }
         });
 
         const updatedInspection = await prisma.inspecciones.inspection.findUnique({
@@ -307,14 +355,13 @@ class InspectionService {
             }
         });
 
-        await this._triggerStatusNotifications({
-            inspection: updatedInspection, history, notifyClient: Boolean(notifyClient),
-            notifyInspector: Boolean(notifyInspector), userRole
-        });
-
-        await this._createStatusNotifications({
-            inspection: updatedInspection, history, notifyInspector: Boolean(notifyInspector)
-        });
+        try {
+            await this._createStatusNotifications({
+                inspection: updatedInspection, history, notifyInspector: Boolean(notifyInspector)
+            });
+        } catch (error) {
+            logger.warn('No se pudo notificar el cambio de estado', { inspectionId, code: error.code });
+        }
 
         return { inspection: updatedInspection, oldStatus, newStatus, history };
     }
@@ -423,38 +470,6 @@ class InspectionService {
         }
     }
 
-    async _triggerStatusNotifications({ inspection, history, notifyClient, notifyInspector }) {
-        const shouldNotifyInspector = notifyInspector
-            || history.toStatus === 'reprogramada'
-            || (history.fromStatus === 'lista_revision' && history.toStatus === 'en_proceso')
-            || history.toStatus === 'finalizada';
-
-        if (shouldNotifyInspector && inspection.inspectorId) {
-            const inspector = await prisma.auth.user.findUnique({
-                where: { id: inspection.inspectorId },
-                select: { id: true, email: true, fullName: true }
-            });
-
-            if (inspector) {
-                await triggerN8nWebhook('userNotification', {
-                    channel: 'internal',
-                    type: 'inspection_status_changed',
-                    inspectionId: inspection.id,
-                    inspectionStatus: history.toStatus,
-                    recipient: {
-                        id: inspector.id,
-                        email: inspector.email,
-                        fullName: inspector.fullName
-                    },
-                    reasonCode: history.reasonCode,
-                    reasonLabel: history.reasonLabel,
-                    comment: history.comment,
-                    notifyClient: Boolean(notifyClient)
-                });
-            }
-        }
-    }
-
     async _createStatusNotifications({ inspection, history, notifyInspector }) {
         const district = inspection.state || inspection.city || 'Lima';
         const inspectionLabel = inspection.projectName || 'inspección';
@@ -538,6 +553,14 @@ class InspectionService {
             });
         }
 
+        if (notifyInspector && inspection.inspectorId && !['cancelada', 'reprogramada', 'finalizada'].includes(history.toStatus)
+            && !(history.fromStatus === 'lista_revision' && history.toStatus === 'en_proceso')) {
+            await notificationService.createAndNotify(inspection.inspectorId, {
+                inspectionId: inspection.id, type: 'inspection_status_changed', title: 'Estado de inspección actualizado',
+                message: `Cambió el estado de la inspección ${inspectionLabel}.`, category: 'inspection', sendEmail: true
+            });
+        }
+
         if (history.toStatus === 'finalizada' && inspection.inspectorId) {
             await notificationService.createAndNotify(inspection.inspectorId, {
                 inspectionId: inspection.id,
@@ -556,65 +579,9 @@ class InspectionService {
                 category: 'inspection'
             }, [inspection.inspectorId]);
 
-            reportJobQueue.enqueue(inspection.id, async (id) => {
-                const result = await inspectionReportService.generateInspectionReport(id, inspection.inspectorId, 'admin', true);
-
-                if (result.cloudUrl) {
-                    triggerN8nWebhook('inspectionCompleted', {
-                        event: 'inspection_finalized',
-                        inspection: {
-                            id: inspection.id,
-                            projectName: inspection.projectName,
-                            clientName: inspection.clientName,
-                            clientEmail: inspection.clientEmail,
-                            inspectorId: inspection.inspectorId,
-                            status: inspection.status
-                        },
-                        report: {
-                            downloadUrl: result.cloudUrl,
-                            expiresAt: result.cloudExpiresAt,
-                        },
-                    });
-                }
-
-                return result;
-            });
         }
     }
 
-    async getUpcomingInspections(minutes = 35) {
-        const now = new Date();
-        const future = new Date(now.getTime() + minutes * 60 * 1000);
-
-        return prisma.inspecciones.inspection.findMany({
-            where: {
-                status: { in: ['pendiente', 'en_proceso'] },
-                scheduledDate: {
-                    gte: now,
-                    lte: future
-                }
-            },
-            include: {
-                statusHistory: {
-                    orderBy: { createdAt: 'desc' },
-                    take: 1
-                }
-            },
-            orderBy: { scheduledDate: 'asc' }
-        });
-    }
-
-    async getOverdueInspections() {
-        const now = new Date();
-
-        return prisma.inspecciones.inspection.findMany({
-            where: {
-                status: { in: ['pendiente', 'en_proceso'] },
-                scheduledDate: { lt: now }
-            },
-            orderBy: { scheduledDate: 'asc' }
-        });
-    }
 }
 
 module.exports = new InspectionService();

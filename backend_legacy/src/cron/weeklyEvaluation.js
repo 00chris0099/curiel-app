@@ -3,23 +3,19 @@ const { prisma } = require('../lib/databases');
 const evaluationService = require('../services/evaluationService');
 const logger = require('../utils/logger');
 
+const previousLimaWeek = (now = new Date()) => {
+    const lima = new Date(now.getTime() - 5 * 3600_000);
+    lima.setUTCHours(0, 0, 0, 0);
+    const monday = lima.getTime() - ((lima.getUTCDay() + 6) % 7) * 86400_000 + 5 * 3600_000;
+    return { weekStart: new Date(monday - 7 * 86400_000), weekEnd: new Date(monday - 1) };
+};
+
 const startWeeklyEvaluation = () => {
-    cron.schedule('0 9 * * 6', async () => {
+    return cron.schedule('0 9 * * 1', async () => {
         logger.info('[CRON] Iniciando generacion de evaluaciones semanales...');
 
         try {
-            const now = new Date();
-            const dayOfWeek = now.getDay();
-            const monday = new Date(now);
-            monday.setDate(now.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1));
-            monday.setHours(0, 0, 0, 0);
-
-            const sunday = new Date(monday);
-            sunday.setDate(monday.getDate() + 6);
-            sunday.setHours(23, 59, 59, 999);
-
-            const weekStart = monday.toISOString();
-            const weekEnd = sunday.toISOString();
+            const { weekStart, weekEnd } = previousLimaWeek();
 
             const supervisor = await prisma.auth.user.findFirst({
                 where: {
@@ -56,9 +52,7 @@ const startWeeklyEvaluation = () => {
         } catch (error) {
             logger.error('[CRON] Error en generacion de evaluaciones', { error: error.message });
         }
-    });
-
-    logger.info('[CRON] Tarea de evaluaciones semanales programada (sabados 9:00 AM)');
+    }, { timezone: 'America/Lima', noOverlap: true });
 };
 
-module.exports = { startWeeklyEvaluation };
+module.exports = { startWeeklyEvaluation, previousLimaWeek };

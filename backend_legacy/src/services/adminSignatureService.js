@@ -3,9 +3,9 @@ const { uploadToCloudinary } = require('../utils/cloudinary');
 const logger = require('../utils/logger');
 
 class AdminSignatureService {
-    async getSignature() {
+    async getSignature(db = prisma.admin, strict = false) {
         try {
-            const rows = await prisma.admin.$queryRawUnsafe(
+            const rows = await db.$queryRawUnsafe(
                 `SELECT key, value FROM admin_settings
                  WHERE key IN ('admin_signature_url', 'admin_signature_name')`
             );
@@ -20,6 +20,7 @@ class AdminSignatureService {
                 name: settings.admin_signature_name || null
             };
         } catch (error) {
+            if (strict) throw error;
             logger.warn('Error reading admin signature', { error: error.message });
             return { url: null, name: null };
         }

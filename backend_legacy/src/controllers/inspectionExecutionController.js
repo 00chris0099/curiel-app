@@ -91,7 +91,8 @@ const deleteArea = asyncHandler(async (req, res) => {
         req.params.areaId,
         req.userId,
         req.userRole,
-        req.isMasterAdmin
+        req.isMasterAdmin,
+        req.query.expectedUpdatedAt
     );
 
     await createAuditLog(req.userId, 'delete_inspection_area', 'InspectionArea', req.params.areaId);
@@ -148,7 +149,8 @@ const deleteObservation = asyncHandler(async (req, res) => {
         req.params.observationId,
         req.userId,
         req.userRole,
-        req.isMasterAdmin
+        req.isMasterAdmin,
+        req.query.expectedUpdatedAt
     );
 
     await createAuditLog(req.userId, 'delete_inspection_observation', 'InspectionObservation', req.params.observationId);

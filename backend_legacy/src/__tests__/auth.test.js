@@ -114,7 +114,7 @@ describe('Auth Endpoints', () => {
                     role: 'admin'
                 });
 
-            expect(res.status).toBe(400);
+            expect(res.status).toBe(422);
         });
 
         it('deberia rechazar password corta', async () => {
@@ -129,7 +129,9 @@ describe('Auth Endpoints', () => {
                     role: 'admin'
                 });
 
-            expect(res.status).toBe(400);
+            expect(res.status).toBe(422);
+            expect(res.body.error.errors).toContainEqual(expect.objectContaining({ field: 'password' }));
+            expect(res.body.error.errors.find(({ field }) => field === 'password')).not.toHaveProperty('value');
         });
 
         it('deberia rechazar rol invalido', async () => {
@@ -144,7 +146,7 @@ describe('Auth Endpoints', () => {
                     role: 'invalid_role'
                 });
 
-            expect(res.status).toBe(400);
+            expect(res.status).toBe(422);
         });
 
         it('deberia rechazar sin token de admin', async () => {
@@ -212,7 +214,7 @@ describe('Auth Endpoints', () => {
                     password: TEST_PASSWORD
                 });
 
-            expect(res.status).toBe(400);
+            expect(res.status).toBe(422);
         });
     });
 
@@ -246,7 +248,7 @@ describe('Auth Endpoints', () => {
                 .post('/api/v1/auth/refresh')
                 .send({});
 
-            expect(res.status).toBe(400);
+            expect(res.status).toBe(422);
         });
     });
 

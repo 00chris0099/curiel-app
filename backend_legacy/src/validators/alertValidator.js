@@ -1,4 +1,12 @@
 const Joi = require('joi');
+const alertStatus = Joi.string().valid('abierta', 'en_revision', 'resuelta');
+const gravity = Joi.number().valid(1, 2, 3);
+const alertFiltersSchema = Joi.object({
+    status: alertStatus,
+    gravityLevel: gravity,
+    page: Joi.number().integer().min(1).max(100000).default(1),
+    limit: Joi.number().integer().min(1).max(100).default(20),
+});
 
 const createAlertSchema = Joi.object({
     inspectionId: Joi.string().uuid().optional(),
@@ -18,11 +26,13 @@ const createAlertSchema = Joi.object({
 });
 
 const updateAlertSchema = Joi.object({
-    status: Joi.string().valid('abierta', 'en_revision', 'resuelta').optional(),
-    gravityLevel: Joi.number().valid(1, 2, 3).optional()
+    status: alertStatus.optional(),
+    gravityLevel: gravity.optional()
 });
 
 module.exports = {
     createAlertSchema,
-    updateAlertSchema
+    updateAlertSchema, alertFiltersSchema,
+    alertIdSchema: Joi.object({ id: Joi.string().uuid().required() }),
+    alertLevelSchema: Joi.object({ level: gravity.required() }),
 };

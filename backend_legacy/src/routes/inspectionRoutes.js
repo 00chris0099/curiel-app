@@ -1,10 +1,10 @@
 const express = require('express');
 const router = express.Router();
 const { authenticate, authorize } = require('../middlewares/auth');
-const { internalAuth } = require('../middlewares/internalAuth');
 const validateJoi = require('../middlewares/validateJoi');
 const {
     createInspectionSchema,
+    listInspectionsSchema,
     updateInspectionSchema,
     updateStatusSchema
 } = require('../validators/inspectionValidator');
@@ -13,27 +13,20 @@ const {
     requireInspectionEditAccess,
     requireInspectionStatusAccess,
     requireInspectionReportAccess,
+    requireInspectionReportExport,
 } = require('../middlewares/inspectionPermissions');
 const inspectionController = require('../controllers/inspectionController');
 const inspectionExecutionRoutes = require('./inspectionExecutionRoutes');
 const inspectionReportController = require('../controllers/inspectionReportController');
-const pdfDraftController = require('../controllers/pdfDraftController');
+const pdfDraftRoutes = require('./pdfDraftRoutes');
 
-// Internal API key (n8n cron jobs) o JWT auth
-router.use(internalAuth);
 router.use(authenticate);
 
 // GET /api/v1/inspections/stats - Estadisticas
 router.get('/stats', inspectionController.getInspectionStats);
 
-// GET /api/v1/inspections/internal/upcoming - Inspecciones próximas (para n8n recordatorios)
-router.get('/internal/upcoming', inspectionController.getUpcomingInspections);
-
-// GET /api/v1/inspections/internal/overdue - Inspecciones vencidas (para n8n alertas)
-router.get('/internal/overdue', inspectionController.getOverdueInspections);
-
 // GET /api/v1/inspections - Listar inspecciones
-router.get('/', inspectionController.getAllInspections);
+router.get('/', validateJoi(listInspectionsSchema, 'query'), inspectionController.getAllInspections);
 
 // POST /api/v1/inspections - Crear inspeccion (admin/arquitecto/supervisor)
 router.post(
@@ -51,6 +44,14 @@ router.get(
     inspectionReportController.downloadInspectionReport
 );
 
+// GET /api/v1/inspections/:id/report/docx - Descargar informe Word editable
+router.get(
+    '/:id/report/docx',
+    authorize('admin', 'arquitecto', 'supervisor', 'inspector'),
+    requireInspectionReportAccess,
+    inspectionReportController.downloadInspectionReportDocx
+);
+
 // GET /api/v1/inspections/:id/report/status - Estado del trabajo de generación
 router.get(
     '/:id/report/status',
@@ -58,6 +59,9 @@ router.get(
     requireInspectionReportAccess,
     inspectionReportController.getReportJobStatus
 );
+
+router.get('/:id/report/delivery', authorize('admin', 'arquitecto'), requireInspectionReportAccess, inspectionReportController.getReportDelivery);
+router.post('/:id/report/delivery/retry', authorize('admin', 'arquitecto'), requireInspectionReportAccess, inspectionReportController.retryReportDelivery);
 
 // GET /api/v1/inspections/:id/report/preview - Vista previa HTML del informe
 router.get(
@@ -67,11 +71,11 @@ router.get(
     inspectionReportController.getReportPreview
 );
 
-// POST /api/v1/inspections/:id/report/open-in-docs - Crear Google Doc con el informe
+// Ruta antigua: responde 410. El Word editable se descarga desde /report/docx.
 router.post(
     '/:id/report/open-in-docs',
     authorize('admin', 'arquitecto', 'supervisor', 'inspector'),
-    requireInspectionReportAccess,
+    requireInspectionReportExport,
     inspectionReportController.openInGoogleDocs
 );
 
@@ -79,7 +83,7 @@ router.post(
 router.post(
     '/:id/report/download-and-drive',
     authorize('admin', 'arquitecto', 'supervisor', 'inspector'),
-    requireInspectionReportAccess,
+    requireInspectionReportExport,
     inspectionReportController.downloadAndSaveToDriveController
 );
 
@@ -120,10 +124,6 @@ router.delete(
 );
 
 // PDF Editor: Drafts y Versiones
-router.get('/:id/pdf-draft', pdfDraftController.getDraft);
-router.post('/:id/pdf-draft', pdfDraftController.saveDraft);
-router.get('/:id/pdf-versions', pdfDraftController.getVersions);
-router.post('/:id/pdf-versions', pdfDraftController.createVersion);
-router.post('/:id/pdf-versions/:version/restore', pdfDraftController.restoreVersion);
+router.use(pdfDraftRoutes);
 
 module.exports = router;

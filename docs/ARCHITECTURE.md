@@ -47,7 +47,7 @@ CURIEL es una aplicación empresarial de inspecciones técnicas diseñada como p
 │      ┌────────────────────┼────────────────────┐            │
 │      │                    │                    │            │
 │ ┌────▼────┐        ┌──────▼──────┐      ┌─────▼────┐      │
-│ │  PostgreSQL │    │  Cloudinary │      │   n8n    │      │
+│ │  PostgreSQL │    │  Cloudinary │      │   SMTP   │      │
 │ │  (Datos)    │    │  (Imágenes) │      │ (Webhooks)│     │
 │ └─────────────┘    └─────────────┘      └───────────┘      │
 └──────────────────────────────────────────────────────────────┘
@@ -88,7 +88,7 @@ CURIEL es una aplicación empresarial de inspecciones técnicas diseñada como p
 ### Automatización
 | Tecnología | Propósito |
 |-----------|-----------|
-| n8n | Workflows de automatización |
+| Tareas del backend | Avisos, informes y evaluaciones |
 | Webhooks | Eventos asíncronos |
 
 ## 📊 Modelo de Datos
@@ -320,36 +320,9 @@ src/
 3. Caché de datos en AsyncStorage
 4. Resolución de conflictos (last-write-wins)
 
-## 🔄 Flujo de Automatización (n8n)
+## Procesos del servidor
 
-### Workflow: Inspección Finalizada
-
-```
-┌───────────────┐
-│  Inspection   │
-│  Completed    │
-└───────┬───────┘
-        │
-        ▼
-┌───────────────┐
-│   Backend     │
-│ POST webhook  │
-└───────┬───────┘
-        │
-        ▼
-┌───────────────┐
-│     n8n       │
-│  Workflow     │
-└───────┬───────┘
-        │
-        ├──────────────┬──────────────┬──────────────┐
-        │              │              │              │
-        ▼              ▼              ▼              ▼
-┌──────────┐   ┌──────────┐   ┌──────────┐   ┌──────────┐
-│  Email   │   │  SMS     │   │  Slack   │   │  Google  │
-│  Cliente │   │  Admin   │   │  Notify  │   │  Sheets  │
-└──────────┘   └──────────┘   └──────────┘   └──────────┘
-```
+Al aprobar una inspección, la API conserva una versión de sus datos, genera el PDF en el volumen privado y, si se solicita, envía al cliente un enlace temporal. Las tareas pendientes, recordatorios y auditoría se guardan en PostgreSQL. Las copias se programan siguiendo la [guía de EasyPanel](../DEPLOY_EASYPANEL.md).
 
 ## 📈 Escalabilidad
 
@@ -426,7 +399,7 @@ GitHub Push
 
 **Audit Trail:**
 - Tabla `audit_logs` registra todas las acciones
-- Webhook a n8n para alertas críticas
+- Alertas del servidor y avisos guardados en PostgreSQL
 
 ### Métricas Clave
 

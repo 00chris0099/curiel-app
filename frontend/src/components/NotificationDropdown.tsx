@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import { getApiErrorMessage } from '../api/axios';
 import notificationService from '../services/notification.service';
 import type { Notification } from '../types';
+import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import { CustomIcon, type CustomIconName } from './CustomIcon';
 import { safeArray } from '../utils/offlineDb';
 
@@ -14,6 +15,7 @@ interface PanelPosition {
 
 export const NotificationDropdown = () => {
     const navigate = useNavigate();
+    const { effectiveOnline } = useOnlineStatus();
     const [isOpen, setIsOpen] = useState(false);
     const [notifications, setNotifications] = useState<Notification[]>([]);
     const [unreadCount, setUnreadCount] = useState(0);
@@ -24,6 +26,10 @@ export const NotificationDropdown = () => {
     const buttonRef = useRef<HTMLButtonElement>(null);
 
     const loadNotifications = useCallback(async () => {
+        if (!effectiveOnline) {
+            setIsLoading(false);
+            return;
+        }
         try {
             const [listResponse, count] = await Promise.all([
                 notificationService.getNotifications(1, 5),
@@ -36,29 +42,35 @@ export const NotificationDropdown = () => {
         } finally {
             setIsLoading(false);
         }
-    }, []);
+    }, [effectiveOnline]);
 
     useEffect(() => {
-        loadNotifications();
-
-        const startPolling = () => window.setInterval(loadNotifications, 30000);
-        let intervalId = startPolling();
-
-        const handleVisibility = () => {
-            if (document.hidden) {
-                window.clearInterval(intervalId);
-            } else {
-                loadNotifications();
-                intervalId = startPolling();
+        if (!effectiveOnline) return;
+        const controller = new AbortController();
+        let requesting = false;
+        const refreshCount = async () => {
+            if (document.hidden || requesting || controller.signal.aborted) return;
+            requesting = true;
+            try {
+                const count = await notificationService.getUnreadCount(controller.signal);
+                if (!controller.signal.aborted) setUnreadCount(count);
+            } catch {
+                // No generar alertas repetidas en segundo plano si la red se interrumpe.
+            } finally {
+                requesting = false;
             }
         };
-
-        document.addEventListener('visibilitychange', handleVisibility);
+        void refreshCount();
+        const intervalId = window.setInterval(refreshCount, 60000);
+        document.addEventListener('visibilitychange', refreshCount);
+        window.addEventListener('curiel-notifications-read', refreshCount);
         return () => {
+            controller.abort();
             window.clearInterval(intervalId);
-            document.removeEventListener('visibilitychange', handleVisibility);
+            document.removeEventListener('visibilitychange', refreshCount);
+            window.removeEventListener('curiel-notifications-read', refreshCount);
         };
-    }, [loadNotifications]);
+    }, [effectiveOnline]);
 
     useEffect(() => {
         if (!isOpen) return;
@@ -136,6 +148,9 @@ export const NotificationDropdown = () => {
     };
 
     const renderList = () => {
+        if (!effectiveOnline && notifications.length === 0) {
+            return <p className="px-5 py-8 text-center text-sm text-slate-500">Conéctate para consultar tus notificaciones.</p>;
+        }
         if (isLoading) {
             return (
                 <div className="space-y-1 px-3 py-2 sm:px-2">

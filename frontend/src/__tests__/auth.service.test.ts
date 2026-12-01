@@ -16,6 +16,7 @@ describe('authService', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         localStorage.clear();
+        authService.clearTokens();
     });
 
     afterEach(() => {
@@ -107,7 +108,8 @@ describe('authService', () => {
     });
 
     describe('register', () => {
-        it('almacena tokens cuando registro tiene token', async () => {
+        it('no reemplaza la sesión del administrador cuando registro devuelve un token', async () => {
+            authService.storeTokens('admin-access', 'admin-refresh');
             mockApi.post.mockResolvedValue({
                 data: {
                     success: true,
@@ -120,7 +122,7 @@ describe('authService', () => {
             });
 
             expect(result.success).toBe(true);
-            expect(authService.getAccessToken()).toBe('reg-token');
+            expect(authService.getAccessToken()).toBe('admin-access');
         });
 
         it('no almacena tokens cuando registro no tiene token', async () => {
@@ -148,7 +150,7 @@ describe('authService', () => {
         });
 
         it('retorna null cuando refresh falla', async () => {
-            mockApi.post.mockRejectedValue(new Error('Unauthorized'));
+            mockApi.post.mockRejectedValue(Object.assign(new Error('Unauthorized'), { response: { status: 401 } }));
 
             const result = await authService.refresh('bad-refresh');
 
@@ -161,6 +163,13 @@ describe('authService', () => {
             const result = await authService.refresh('old-refresh');
 
             expect(result).toBeNull();
+        });
+
+        it('conserva la sesión local si falla la red durante la renovación', async () => {
+            authService.storeTokens('previous', 'refresh');
+            mockApi.post.mockRejectedValue(new Error('Network Error'));
+            await expect(authService.refresh('refresh')).rejects.toThrow('Network Error');
+            expect(authService.getAccessToken()).toBe('previous');
         });
     });
 

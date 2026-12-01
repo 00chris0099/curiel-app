@@ -1,4 +1,4 @@
-require('dotenv').config();
+if (process.env.NODE_ENV !== 'test') require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
 const helmet = require('helmet');
@@ -30,7 +30,8 @@ app.use(requestId);
 // CORS — must be before rate limiter so OPTIONS preflight is not blocked
 app.use(cors({
     origin: config.server.corsOrigin,
-    credentials: true
+    credentials: true,
+    exposedHeaders: ['X-Report-Version', 'Retry-After', 'Content-Disposition']
 }));
 
 // Parsing de body
@@ -42,12 +43,17 @@ app.use(compression());
 
 // Morgan custom token for request ID
 morgan.token('requestId', (req) => req.requestId || '-');
+morgan.token('safeUrl', (req) => {
+    const url = req.originalUrl || req.url;
+    const pathname = url.split('?')[0];
+    return /\/(?:auth\/google|public\/final-report)(?:\/|$)/i.test(pathname) ? pathname : url;
+});
 
 // Logging
 if (config.server.env === 'development') {
-    app.use(morgan(':method :url :status :res[content-length] - :response-time ms [:requestId]'));
+    app.use(morgan(':method :safeUrl :status :res[content-length] - :response-time ms [:requestId]'));
 } else if (config.server.env !== 'test') {
-    app.use(morgan(':method :url :status :res[content-length] - :response-time ms [:requestId]', {
+    app.use(morgan(':method :safeUrl :status :res[content-length] - :response-time ms [:requestId]', {
         stream: logger.stream,
     }));
 }
@@ -60,8 +66,8 @@ const limiter = rateLimit({
         const authHeader = req.headers.authorization;
         if (authHeader && authHeader.startsWith('Bearer ')) {
             try {
-                const payload = jwt.decode(authHeader.slice(7));
-                if (payload && payload.id) return `user:${payload.id}`;
+                const payload = jwt.verify(authHeader.slice(7), config.jwt.secret, { algorithms: ['HS256'] });
+                if (typeof payload.userId === 'string') return `user:${payload.userId}`;
             } catch {
                 // fall through to IP
             }
@@ -77,11 +83,13 @@ app.use('/api', limiter);
 
 // Metrics middleware
 app.use((req, res, next) => {
-    if (req.path === '/api/v1/metrics') return next();
+    if (req.path === `/api/${config.server.apiVersion}/metrics`) return next();
     const start = Date.now();
     res.on('finish', () => {
         const duration = (Date.now() - start) / 1000;
-        const route = req.route?.path || req.path;
+        const route = typeof req.route?.path === 'string'
+            ? `${req.baseUrl}${req.route.path}`.replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/ig, ':id')
+            : 'unmatched';
         httpRequestDuration.observe({ method: req.method, route, status_code: res.statusCode }, duration);
         httpRequestTotal.inc({ method: req.method, route, status_code: res.statusCode });
     });

@@ -1,78 +1,132 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import toast from 'react-hot-toast'
 import syncService from '../services/sync.service'
 import { getApiErrorMessage } from '../api/axios'
-import { getPendingQueueCount } from '../utils/offlineDb'
+import { getPendingQueueItems } from '../utils/offlineDb'
+import { subscribeOfflineChanges } from '../utils/offlineEvents'
 import { useOnlineStatus } from './useOnlineStatus'
+import { useAuthStore } from '../store/authStore'
 
 export const useOfflineSync = (
     inspectionId?: string,
-    onSynced?: () => Promise<void> | void
+    onSynced?: () => Promise<void> | void,
+    automatic = false,
 ) => {
     const onlineStatus = useOnlineStatus()
+    const accountId = useAuthStore((state) => state.user?.id)
     const [pendingCount, setPendingCount] = useState(0)
     const [isSyncing, setIsSyncing] = useState(false)
+    const [lastConfirmedScope, setLastConfirmedScope] = useState('')
+    const scope = JSON.stringify([accountId, inspectionId])
     const [lastSyncError, setLastSyncError] = useState<string | null>(null)
+    const inFlight = useRef<Promise<void> | null>(null)
+    const onSyncedRef = useRef(onSynced)
+
+    useEffect(() => {
+        onSyncedRef.current = onSynced
+    }, [onSynced])
 
     const refreshPendingCount = useCallback(async () => {
-        const count = await getPendingQueueCount(inspectionId)
-        setPendingCount(count)
-    }, [inspectionId])
-
-    const syncNow = useCallback(async () => {
-        if (!onlineStatus.effectiveOnline) {
-            return
+        try {
+            const items = accountId ? await getPendingQueueItems(accountId, inspectionId) : []
+            setPendingCount(items.length)
+            setLastSyncError(items.find(item => item.syncStatus === 'failed')?.errorMessage || null)
+        } catch {
+            setLastSyncError('No se pueden comprobar los cambios guardados en este teléfono.')
         }
+    }, [accountId, inspectionId])
 
-        if (isSyncing) {
-            return
-        }
+    const sync = useCallback((auto: boolean) => {
+        if (!accountId || !onlineStatus.effectiveOnline) return Promise.resolve()
+        if (inFlight.current) return inFlight.current
 
         setIsSyncing(true)
         setLastSyncError(null)
-
-        try {
-            const results = await syncService.syncPendingInspectionChanges(
-                inspectionId,
-                onlineStatus.effectiveOnline
-            )
-            const failed = results.filter((item) => !item.success)
-
-            if (failed.length > 0) {
-                const message = `No se pudieron sincronizar ${failed.length} cambios`
-                toast.error(message)
+        const run = async () => {
+            try {
+                const results = await syncService.syncPendingInspectionChanges(accountId, inspectionId, true, auto)
+                const errors = results.filter((item) => !item.success)
+                if (errors.length) {
+                    const message = errors[0].message || 'No se pudieron sincronizar todos los cambios'
+                    setLastSyncError(message)
+                    if (!auto) toast.error(message)
+                }
+                await refreshPendingCount()
+            } catch (error: unknown) {
+                const message = getApiErrorMessage(error, 'Error al sincronizar cambios pendientes')
                 setLastSyncError(message)
+                if (!auto) toast.error(message)
+            } finally {
+                inFlight.current = null
+                setIsSyncing(false)
             }
-
-            await refreshPendingCount()
-            await onSynced?.()
-        } catch (error: unknown) {
-            const message = getApiErrorMessage(error, 'Error al sincronizar cambios pendientes')
-            toast.error(message)
-            setLastSyncError(message)
-        } finally {
-            setIsSyncing(false)
         }
-    }, [inspectionId, onlineStatus.effectiveOnline, onSynced, refreshPendingCount])
+        inFlight.current = run()
+        return inFlight.current
+    }, [accountId, inspectionId, onlineStatus.effectiveOnline, refreshPendingCount])
+    const syncNow = useCallback(() => sync(false), [sync])
 
     useEffect(() => {
-        refreshPendingCount()
+        void refreshPendingCount()
     }, [refreshPendingCount])
 
     useEffect(() => {
-        if (onlineStatus.effectiveOnline && pendingCount > 0) {
-            void syncNow()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const unsubscribe = subscribeOfflineChanges(change => {
+            if (change.accountId !== accountId || (inspectionId && change.inspectionId !== inspectionId)) return
+            void refreshPendingCount()
+            if (change.kind === 'confirmed') setLastConfirmedScope(scope)
+            clearTimeout(timer)
+            timer = setTimeout(() => { void onSyncedRef.current?.() }, 100)
+        })
+        return () => { clearTimeout(timer); unsubscribe() }
+    }, [accountId, inspectionId, refreshPendingCount, scope])
+
+    useEffect(() => {
+        if (!automatic || !accountId || !onlineStatus.effectiveOnline || pendingCount <= 0) return
+        let active = true
+        const tick = async (reconnected = false) => {
+            if (document.visibilityState === 'hidden') return
+            const items = await getPendingQueueItems(accountId).catch(() => [])
+            if (!active) return
+            if (items.some(item => item.syncStatus === 'pending'
+                || (item.nextRetryAt && (reconnected || item.nextRetryAt <= Date.now())))) {
+                await sync(!reconnected)
+            }
         }
-    }, [onlineStatus.effectiveOnline, pendingCount])
+        const resume = () => { void tick(true) }
+        void tick()
+        const interval = setInterval(() => { void tick() }, 8000)
+        window.addEventListener('online', resume)
+        document.addEventListener('visibilitychange', resume)
+        return () => {
+            active = false
+            clearInterval(interval)
+            window.removeEventListener('online', resume)
+            document.removeEventListener('visibilitychange', resume)
+        }
+    }, [accountId, automatic, onlineStatus.effectiveOnline, pendingCount, sync])
+
+    useEffect(() => {
+        const refresh = () => { void refreshPendingCount() }
+        window.addEventListener('focus', refresh)
+        return () => window.removeEventListener('focus', refresh)
+    }, [refreshPendingCount])
 
     return {
         ...onlineStatus,
         pendingCount,
         isSyncing,
         lastSyncError,
+        serverConfirmed: lastConfirmedScope === scope && pendingCount === 0 && !lastSyncError,
         syncNow,
         refreshPendingCount,
     }
+}
+
+export function OfflineSyncRunner() {
+    useOfflineSync(undefined, undefined, true)
+    return null
 }
 
 export type UseOfflineSyncReturn = ReturnType<typeof useOfflineSync>

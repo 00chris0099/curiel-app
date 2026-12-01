@@ -173,12 +173,9 @@ FROM_EMAIL=noreply@curiel.com
 FROM_NAME=CURIEL Inspecciones
 ```
 
-#### n8n Webhooks
-```env
-N8N_WEBHOOK_INSPECTION_COMPLETED=https://n8n.com/webhook/xxx
-N8N_WEBHOOK_USER_NOTIFICATION=https://n8n.com/webhook/xxx
-N8N_WEBHOOK_AUDIT_LOG=https://n8n.com/webhook/xxx
-```
+#### Procesos internos
+
+Los recordatorios, correos y avisos se gestionan en el backend. No se exponen rutas de integración para estas tareas.
 
 #### CORS
 ```env

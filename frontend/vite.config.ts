@@ -34,8 +34,16 @@ export default defineConfig({
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
-        navigateFallback: null,
+        globPatterns: ['**/*.{js,css,html,ico,webp,svg,woff2}'],
+        globIgnores: ['**/ReportPreview-*.js', '**/pdf.worker-*', '**/telemetry-*.js', 'runtime-env.js', 'test.html'],
+        navigateFallback: '/index.html',
+        navigateFallbackDenylist: [/^\/api(?:\/|$)/, /^\/assets(?:\/|$)/, /\/[^/]+\.[^/]+$/],
+        // Archivo público de configuración, no se guardan respuestas de la API.
+        runtimeCaching: [{
+          urlPattern: ({ url, sameOrigin }) => sameOrigin && url.pathname === '/runtime-env.js',
+          handler: 'NetworkFirst',
+          options: { cacheName: 'curiel-runtime-config', networkTimeoutSeconds: 3, cacheableResponse: { statuses: [200] }, expiration: { maxEntries: 1 } },
+        }],
         cleanupOutdatedCaches: true,
       },
       devOptions: {
@@ -50,5 +58,11 @@ export default defineConfig({
   },
   build: {
     sourcemap: process.env.NODE_ENV !== 'production',
+    rollupOptions: {
+      output: {
+        onlyExplicitManualChunks: true,
+        manualChunks: (id) => id.includes('/node_modules/@sentry/') ? 'telemetry' : undefined,
+      },
+    },
   },
 })

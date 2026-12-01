@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 vi.mock('../components/CustomIcon', () => ({
@@ -27,7 +27,7 @@ vi.mock('../services/user.service', () => ({
 }));
 
 vi.mock('../api/axios', () => ({
-    getApiErrorMessage: vi.fn((_error: any, fallback: string) => fallback)
+    getApiErrorMessage: vi.fn((_error: unknown, fallback: string) => fallback)
 }));
 
 vi.mock('react-hot-toast', () => ({
@@ -40,6 +40,15 @@ vi.mock('react-hot-toast', () => ({
 import { CreateInspection } from '../pages/CreateInspection';
 import { useNavigate } from 'react-router-dom';
 import userService from '../services/user.service';
+import inspectionService from '../services/inspection.service';
+
+function advanceClientStep() {
+    fireEvent.change(screen.getByLabelText(/nombre completo/i), { target: { value: 'Cliente Prueba' } });
+    fireEvent.change(screen.getByLabelText(/tel[eé]fono/i), { target: { value: '999888777' } });
+    fireEvent.change(screen.getByLabelText(/fecha programada/i), { target: { value: '2032-11-30' } });
+    fireEvent.change(screen.getByLabelText(/hora programada/i), { target: { value: '09:30' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+}
 
 const mockInspectors = [
     {
@@ -68,7 +77,7 @@ describe('CreateInspection Component', () => {
             </MemoryRouter>
         );
 
-        expect(screen.getByText(/nueva inspecci[oó]n/i)).toBeDefined();
+        expect(await screen.findByText(/nueva inspecci[oó]n/i)).toBeDefined();
     });
 
     it('carga inspectores al montar', async () => {
@@ -101,26 +110,39 @@ describe('CreateInspection Component', () => {
             </MemoryRouter>
         );
 
+        advanceClientStep();
         expect(screen.getByLabelText(/distrito/i)).toBeDefined();
     });
 
-    it('tiene boton de crear inspeccion', async () => {
+    it('crea una inspección al completar el asistente y conserva la hora de Lima', async () => {
+        vi.mocked(inspectionService.createInspection).mockResolvedValue({} as Awaited<ReturnType<typeof inspectionService.createInspection>>);
         render(
             <MemoryRouter>
                 <CreateInspection />
             </MemoryRouter>
         );
 
-        expect(screen.getByRole('button', { name: /crear inspecci[oó]n/i })).toBeDefined();
+        advanceClientStep();
+        fireEvent.change(screen.getByLabelText(/distrito/i), { target: { value: 'Miraflores' } });
+        fireEvent.change(screen.getByPlaceholderText(/buscar direcci[oó]n en el mapa/i), { target: { value: 'Av. de prueba 120' } });
+        fireEvent.change(screen.getByLabelText(/n[uú]mero de departamento/i), { target: { value: '804' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Siguiente' }));
+        fireEvent.change(await screen.findByLabelText(/asignar inspector|inspector asignado|inspector/i), { target: { value: '1' } });
+        fireEvent.click(screen.getByRole('button', { name: /crear inspecci[oó]n/i }));
+        await waitFor(() => expect(inspectionService.createInspection).toHaveBeenCalledWith(expect.objectContaining({
+            scheduledDate: '2032-11-30T09:30:00-05:00',
+            inspectorId: '1',
+        })));
     });
 
-    it('tiene boton de cancelar', async () => {
+    it('puede volver al listado desde el primer paso', async () => {
         render(
             <MemoryRouter>
                 <CreateInspection />
             </MemoryRouter>
         );
 
-        expect(screen.getByText('Cancelar')).toBeDefined();
+        fireEvent.click(screen.getByRole('button', { name: /volver a inspecciones/i }));
+        expect(mockNavigate).toHaveBeenCalledWith('/inspections');
     });
 });

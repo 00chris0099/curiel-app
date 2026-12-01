@@ -1,115 +1,72 @@
 const express = require('express');
-const jwt = require('jsonwebtoken');
-const { google } = require('googleapis');
+const { prisma } = require('../lib/databases');
+const { authenticate } = require('../middlewares/auth');
+const { asyncHandler } = require('../middlewares/errorHandler');
+const { assertReportExport, loadInspection } = require('../middlewares/inspectionPermissions');
 const { saveTokens, getTokens } = require('../services/googleTokenStore');
+const {
+    DRIVE_FILE_SCOPE,
+    createOAuthClient,
+    startAuthorization,
+    consumeAuthorization,
+    finishAuthorization,
+} = require('../services/googleOAuthService');
 const logger = require('../utils/logger');
 
 const router = express.Router();
 
-const SCOPES = [
-    'https://www.googleapis.com/auth/documents',
-    'https://www.googleapis.com/auth/drive'
-];
-
-function getOAuth2Client() {
-    return new google.auth.OAuth2(
-        process.env.GOOGLE_O_CLIENT_ID,
-        process.env.GOOGLE_O_CLIENT_SECRET,
-        process.env.GOOGLE_O_REDIRECT_URI
-    );
-}
-
-router.get('/google', async (req, res) => {
-    try {
-        let userId = null;
-
-        const authHeader = req.headers.authorization;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-            try {
-                const decoded = jwt.verify(authHeader.substring(7), process.env.JWT_SECRET);
-                userId = decoded.userId;
-            } catch (jwtErr) {
-                logger.debug('[GoogleAuth] JWT from header invalid', { error: jwtErr.message });
-            }
-        }
-
-        if (!userId && req.query.token) {
-            try {
-                const decoded = jwt.verify(req.query.token, process.env.JWT_SECRET);
-                userId = decoded.userId;
-            } catch (jwtErr) {
-                logger.debug('[GoogleAuth] JWT from query invalid', { error: jwtErr.message });
-            }
-        }
-
-        if (!userId) {
-            return res.status(401).json({ success: false, error: { message: 'No autenticado' } });
-        }
-
-        const oauth2Client = getOAuth2Client();
-        const inspectionId = req.query.inspectionId || '';
-        const url = oauth2Client.generateAuthUrl({
-            access_type: 'offline',
-            scope: SCOPES,
-            state: `${userId}:${inspectionId}`,
-            prompt: 'consent'
-        });
-        res.redirect(url);
-    } catch (err) {
-        logger.error('[GoogleAuth] Error generating auth URL', { error: err.message });
-        const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
-        res.redirect(`${frontendUrl}/inspections?error=google_auth_failed`);
-    }
-});
+router.get('/google', authenticate, asyncHandler(async (req, res) => {
+    const inspection = await loadInspection(req.query.inspectionId);
+    assertReportExport(inspection, req);
+    const authUrl = startAuthorization(res, req.userId, inspection.id);
+    return res.json({ success: true, data: { authUrl } });
+}));
 
 router.get('/google/callback', async (req, res) => {
-    const { code, state, error } = req.query;
-    const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
+    res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+    const frontendUrl = (process.env.FRONTEND_URL || 'http://localhost:5173').replace(/\/$/, '');
+    const failureUrl = (reason) => `${frontendUrl}/inspections?error=${reason}`;
+    const authorization = consumeAuthorization(req, res);
+    if (!authorization) return res.redirect(failureUrl('google_auth_invalid_state'));
 
-    if (error) {
-        logger.warn('[GoogleAuth] OAuth denied by user', { error });
-        res.redirect(`${frontendUrl}/inspections?error=google_auth_denied`);
-        return;
-    }
-
-    if (!code || !state) {
-        res.redirect(`${frontendUrl}/inspections?error=google_auth_missing_code`);
-        return;
-    }
-
-    const [userId, inspectionId] = state.split(':');
-
+    const { state, userId, inspectionId, codeVerifier } = authorization;
+    const { code, error } = req.query;
     try {
-        const oauth2Client = getOAuth2Client();
-        const { tokens } = await oauth2Client.getToken(code);
-        saveTokens(userId, tokens);
+        if (error) return res.redirect(failureUrl('google_auth_denied'));
+        if (typeof code !== 'string' || !code) {
+            return res.redirect(failureUrl('google_auth_missing_code'));
+        }
 
-        const frontendUrl = process.env.FRONTEND_URL || 'http://localhost:5173';
-        const redirectUrl = `${frontendUrl}/inspections${inspectionId ? '/' + inspectionId : ''}?google_auth=success`;
-        res.redirect(redirectUrl);
+        const user = await prisma.auth.user.findUnique({
+            where: { id: userId },
+            include: { roles: { include: { role: true } } },
+        });
+        if (!user?.isActive) return res.redirect(failureUrl('google_auth_denied'));
+        const inspection = await loadInspection(inspectionId);
+        assertReportExport(inspection, {
+            userId,
+            userRole: user.roles?.[0]?.role.name,
+            isMasterAdmin: user.isMasterAdmin,
+        });
+
+        const { tokens } = await createOAuthClient().getToken({ code, codeVerifier });
+        if (!tokens.access_token || !tokens.scope?.split(/\s+/).includes(DRIVE_FILE_SCOPE)) {
+            return res.redirect(failureUrl('google_auth_denied'));
+        }
+        if (!finishAuthorization(state)) return res.redirect(failureUrl('google_auth_invalid_state'));
+        saveTokens(userId, tokens);
+        return res.redirect(`${frontendUrl}/inspections/${inspectionId}?google_auth=success`);
     } catch (err) {
-        logger.error('[GoogleAuth] Error exchanging code', { error: err.message });
-        res.redirect(`${frontendUrl}/inspections?error=google_auth_exchange_failed`);
+        logger.warn('[GoogleAuth] No se completó la autorización', { status: err.statusCode || err.response?.status });
+        return res.redirect(failureUrl('google_auth_exchange_failed'));
+    } finally {
+        finishAuthorization(state);
     }
 });
 
-router.get('/google/status', async (req, res) => {
-    try {
-        let userId = null;
-        const authHeader = req.headers.authorization;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-            const decoded = jwt.verify(authHeader.substring(7), process.env.JWT_SECRET);
-            userId = decoded.userId;
-        }
-        if (!userId) {
-            return res.json({ success: true, data: { authenticated: false } });
-        }
-        const tokens = getTokens(userId);
-        res.json({ success: true, data: { authenticated: !!tokens } });
-    } catch (err) {
-        logger.debug('[GoogleAuth] Status check failed', { error: err.message });
-        res.json({ success: true, data: { authenticated: false } });
-    }
+router.get('/google/status', authenticate, (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ success: true, data: { authenticated: Boolean(getTokens(req.userId)) } });
 });
 
 module.exports = router;

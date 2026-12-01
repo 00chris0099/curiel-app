@@ -244,12 +244,63 @@ describe('RBAC Permissions', () => {
         });
     });
 
+    it('autoriza el acceso a evidencia y versiones según la inspección real y el rol', async () => {
+        const inspection = await prisma.inspecciones.inspection.create({
+            data: {
+                projectName: 'Permisos de evidencia',
+                clientName: 'Cliente de prueba',
+                address: 'Dirección de prueba',
+                inspectionType: 'general',
+                status: 'lista_revision',
+                scheduledDate: new Date(),
+                inspectorId: users.inspector.user.id,
+                createdById: users.arquitecto.user.id
+            }
+        });
+        const photo = await prisma.media.photo.create({
+            data: {
+                inspectionId: inspection.id,
+                uploadedById: users.inspector.user.id,
+                url: 'https://example.test/fixture.jpg'
+            }
+        });
+        const inspectionPath = `/api/v1/inspections/${inspection.id}`;
+        const photoPath = `/api/v1/photos/${photo.id}`;
+        const auth = (token) => `Bearer ${token}`;
+        try {
+            await request(app).get('/api/v1/users/inspectors')
+                .set('Authorization', auth(supervisorToken)).expect(200)
+                .expect(({ body }) => {
+                    expect(body.data).toContainEqual({ id: users.inspector.user.id, fullName: users.inspector.user.fullName });
+                });
+            await request(app).get(photoPath).set('Authorization', auth(inspectorToken)).expect(200);
+            await request(app).get(photoPath).set('Authorization', auth(supervisorToken)).expect(200);
+            await request(app).put(photoPath).set('Authorization', auth(supervisorToken)).send({ caption: 'No' }).expect(403);
+            await request(app).get(`${inspectionPath}/report/status`).set('Authorization', auth(supervisorToken)).expect(200);
+            await request(app).post(`${inspectionPath}/pdf-versions`).set('Authorization', auth(arquitectoToken))
+                .send({ snapshotJson: { pages: [] } }).expect(201);
+            await request(app).get(`${inspectionPath}/pdf-versions`).set('Authorization', auth(adminToken)).expect(200);
+            await request(app).post(`${inspectionPath}/pdf-versions/1/restore`).set('Authorization', auth(inspectorToken)).expect(403);
+
+            await prisma.inspecciones.inspection.update({
+                where: { id: inspection.id },
+                data: { inspectorId: users.supervisor.user.id }
+            });
+            await request(app).get(photoPath).set('Authorization', auth(inspectorToken)).expect(403);
+        } finally {
+            await prisma.inspecciones.pdfVersion.deleteMany({ where: { inspectionId: inspection.id } });
+            await prisma.media.photo.delete({ where: { id: photo.id } });
+            await prisma.inspecciones.inspection.delete({ where: { id: inspection.id } });
+        }
+    });
+
     describe('Health Check', () => {
         it('health funciona sin auth', async () => {
             const res = await request(app).get('/api/v1/health');
             expect(res.status).toBe(200);
             expect(res.body.status).toBe('operational');
-            expect(res.body.databases).toBeDefined();
+            expect(res.body.databases).toBeUndefined();
+            expect(res.body.memory).toBeUndefined();
         });
     });
 });

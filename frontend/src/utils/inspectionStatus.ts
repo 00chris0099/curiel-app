@@ -123,13 +123,6 @@ const reviewerActionsByStatus: Partial<Record<InspectionStatus, StatusActionConf
             confirmLabel: 'Enviar a revisión',
         },
         {
-            status: 'finalizada',
-            label: 'Finalizar inspección',
-            description: 'Aprueba y cierra la inspección con comentario opcional.',
-            defaultNotifyInspector: true,
-            confirmLabel: 'Finalizar inspección',
-        },
-        {
             status: 'cancelada',
             label: 'Cancelar inspección',
             description: 'Cancela la inspección y registra un motivo.',
@@ -234,7 +227,10 @@ export const getAllowedStatusActions = (inspection: Inspection, user: User | nul
     }
 
     if (user.isMasterAdmin || user.role === 'admin' || user.role === 'arquitecto' || user.role === 'supervisor') {
-        return reviewerActionsByStatus[inspection.status] || [];
+        const actions = reviewerActionsByStatus[inspection.status] || [];
+        return user.role === 'supervisor' && !user.isMasterAdmin
+            ? actions.filter((action) => action.status !== 'finalizada')
+            : actions;
     }
 
     if (user.role === 'inspector' && user.id === inspection.inspectorId) {

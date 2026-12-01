@@ -10,7 +10,7 @@ import type { Suspension, GravityLevel, SuspensionReason, User } from '../types'
 export const Suspensions = () => {
     const [isLoading, setIsLoading] = useState(true);
     const [suspensions, setSuspensions] = useState<Suspension[]>([]);
-    const [inspectors, setInspectors] = useState<User[]>([]);
+    const [inspectors, setInspectors] = useState<Array<Pick<User, 'id' | 'fullName'>>>([]);
     const [showForm, setShowForm] = useState(false);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [statusFilter, setStatusFilter] = useState('');

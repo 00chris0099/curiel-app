@@ -48,6 +48,8 @@ mobile/*.mobileprovision
 mobile/*.orig.*
 
 # ============ SECRETS ============
+monitoring/.metrics-token
+monitoring/.htpasswd
 *.pem
 *.key
 *.cert
@@ -79,6 +81,7 @@ coverage/
 temp/
 tmp/
 .cache/
+/output/
 
 # ============ LOCAL E2E SCAFFOLDING ============
 backend_legacy/start-local.cmd

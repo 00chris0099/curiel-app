@@ -1,0 +1,62 @@
+import { PhotoInputError } from './unsavedPhotos'
+
+const maxPhotoBytes = 10 * 1024 * 1024
+export const photoGalleryAccept = 'image/jpeg,image/png,image/webp,.heic,.heif'
+
+async function imageType(file: File) {
+    const bytes = new Uint8Array(await file.slice(0, 16).arrayBuffer())
+    const ascii = (start: number, end: number) => String.fromCharCode(...bytes.slice(start, end))
+    if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+    if (bytes[0] === 0x89 && ascii(1, 8) === 'PNG\r\n\x1a\n') return 'image/png'
+    if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp'
+    if (ascii(4, 8) === 'ftyp' && (/^hei[cfmx]|^mif1|^msf1/.test(ascii(8, 12)) || /\.hei[cf]$/i.test(file.name))) return 'heif'
+    return null
+}
+
+async function convertToJpeg(file: File) {
+    let source: ImageBitmap | HTMLImageElement | undefined
+    let url: string | undefined
+    try {
+        source = await createImageBitmap(file).catch(() => undefined)
+    } catch { /* Older browsers can decode through the image element instead. */ }
+    try {
+        if (!source) {
+            url = URL.createObjectURL(file)
+            const image = new Image()
+            image.src = url
+            await image.decode()
+            source = image
+        }
+        const ratio = Math.min(1, 2400 / Math.max(source.width, source.height))
+        const canvas = document.createElement('canvas')
+        canvas.width = Math.max(1, Math.round(source.width * ratio))
+        canvas.height = Math.max(1, Math.round(source.height * ratio))
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('No se pudo preparar la imagen')
+        context.fillStyle = 'white'
+        context.fillRect(0, 0, canvas.width, canvas.height)
+        context.drawImage(source, 0, 0, canvas.width, canvas.height)
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.88))
+        if (!blob || blob.size > maxPhotoBytes) throw new Error('La imagen excede el tamaño permitido')
+        return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg', lastModified: file.lastModified })
+    } finally {
+        if (source && 'close' in source) source.close()
+        if (url) URL.revokeObjectURL(url)
+    }
+}
+
+export async function prepareInspectionPhoto(file: File): Promise<File> {
+    const type = await imageType(file)
+    if (!type) throw new PhotoInputError('La captura no está en un formato admitido. Usa JPG, PNG o WebP; puedes conservar el original.')
+    if (type === 'heif' || file.size > maxPhotoBytes) {
+        try {
+            return await convertToJpeg(file)
+        } catch {
+            throw new PhotoInputError(type === 'heif'
+                ? 'Este equipo no pudo convertir la foto HEIC/HEIF. Guarda el original y vuelve a adjuntarlo como JPG.'
+                : 'No se pudo reducir esta foto al límite de 10 MB. Guarda el original y adjunta una copia más pequeña.')
+        }
+    }
+    // A camera or file picker can omit the MIME or report a generic one.
+    return file.type === type ? file : new File([file], file.name, { type, lastModified: file.lastModified })
+}

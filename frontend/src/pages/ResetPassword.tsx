@@ -42,6 +42,7 @@ export const ResetPassword = () => {
 
     const handleSubmit = async (e: FormEvent) => {
         e.preventDefault();
+        if (isLoading) return;
 
         if (!newPassword) {
             toast.error('Ingresa una nueva contrasena');

@@ -1,6 +1,7 @@
-import axios from 'axios';
-import * as Sentry from '@sentry/react';
+import axios, { type InternalAxiosRequestConfig } from 'axios';
+import { reportError } from '../utils/monitoring';
 import authService from '../services/auth.service';
+import { currentSession, isSessionCurrent } from '../auth/sessionIdentity';
 
 declare global {
     interface Window {
@@ -34,7 +35,7 @@ export const getApiErrorMessage = (error: unknown, fallback = 'Ocurrio un error 
 };
 
 export const isNetworkError = (error: unknown): boolean => {
-    if (!axios.isAxiosError(error)) return false;
+    if (!axios.isAxiosError(error) || axios.isCancel(error)) return false;
 
     const message = error.message || '';
 
@@ -47,10 +48,15 @@ export const isNetworkError = (error: unknown): boolean => {
     );
 };
 
+export const canUseOfflineSnapshot = (error: unknown) =>
+    isNetworkError(error) || (axios.isAxiosError(error) && (error.response?.status ?? 0) >= 500);
+
 const normalizeApiUrl = (value?: string) => value?.trim().replace(/\/+$/, '');
 
-const API_URL = normalizeApiUrl(window.__APP_CONFIG__?.VITE_API_URL)
-    || normalizeApiUrl(import.meta.env.VITE_API_URL);
+const runtimeApiUrl = normalizeApiUrl(window.__APP_CONFIG__?.VITE_API_URL) || normalizeApiUrl(import.meta.env.VITE_API_URL);
+const API_URL_KEY = 'curiel-public-api-url';
+if (runtimeApiUrl) localStorage.setItem(API_URL_KEY, runtimeApiUrl);
+const API_URL = runtimeApiUrl || localStorage.getItem(API_URL_KEY);
 
 if (!API_URL) {
     throw new Error('VITE_API_URL no esta configurado');
@@ -64,107 +70,68 @@ const api = axios.create({
     timeout: 120000,
 });
 
-// Track if we're currently refreshing to avoid infinite loops
-let isRefreshing = false;
-let failedQueue: Array<{
-    resolve: (value: unknown) => void;
-    reject: (reason?: unknown) => void;
-}> = [];
+type SessionRequest = InternalAxiosRequestConfig & { curielSession?: string | null; retried?: boolean };
 
-const processQueue = (error: unknown, token: string | null = null) => {
-    failedQueue.forEach(({ resolve, reject }) => {
-        if (error) {
-            reject(error);
-        } else {
-            resolve(token);
-        }
-    });
-    failedQueue = [];
-};
+const publicEndpoints = new Set(['/auth/login', '/auth/refresh', '/auth/forgot-password', '/auth/reset-password']);
+const stale = () => new axios.CanceledError('La sesión cambió');
+const inFlight = new Map<string | null, Promise<string | null>>();
 
-api.interceptors.request.use(
-    (config) => {
-        const requestUrl = config.url || '';
-        const token = authService.getAccessToken();
+function refreshSession(session: string | null, expiredAuthorization: string) {
+    const existing = inFlight.get(session);
+    if (existing) return existing;
+    const refresh = async () => {
+        if (!isSessionCurrent(session)) throw stale();
+        const currentToken = authService.getAccessToken();
+        // Otra pestaña pudo renovar y rotar el token mientras esperábamos.
+        if (currentToken && expiredAuthorization !== `Bearer ${currentToken}`) return currentToken;
+        const token = authService.getRefreshToken();
+        return token ? (await authService.refresh(token))?.token ?? null : null;
+    };
+    const run = (async () => globalThis.navigator?.locks
+        ? await navigator.locks.request(`curiel-refresh:${session ?? 'legacy'}`, refresh)
+        : await refresh()
+    )().finally(() => { inFlight.delete(session); });
+    inFlight.set(session, run);
+    return run;
+}
 
-        if (token && requestUrl !== '/auth/login' && requestUrl !== '/auth/register' && requestUrl !== '/auth/refresh') {
-            config.headers.Authorization = `Bearer ${token}`;
-        }
-        return config;
-    },
-    (error) => Promise.reject(error)
-);
+api.interceptors.request.use((options: SessionRequest) => {
+    const url = options.url || '';
+    if (publicEndpoints.has(url)) return options;
+    const session = options.curielSession === undefined ? currentSession() : options.curielSession;
+    if (!isSessionCurrent(session)) throw stale();
+    options.curielSession = session;
+    const token = authService.getAccessToken();
+    if (!isSessionCurrent(session)) throw stale();
+    if (token) options.headers.Authorization = `Bearer ${token}`;
+    return options;
+}, (error: unknown) => { throw error; }, { synchronous: true });
 
 api.interceptors.response.use(
-    (response) => response,
+    (response) => {
+        const { curielSession } = response.config as SessionRequest;
+        if (curielSession !== undefined && !isSessionCurrent(curielSession)) throw stale();
+        return response;
+    },
     async (error) => {
-        const originalRequest = error.config;
+        const request = error.config as SessionRequest | undefined;
+        const session = request?.curielSession;
+        if (session !== undefined && !isSessionCurrent(session)) throw stale();
+        if (request && session !== undefined && request.url !== '/auth/logout' && error.response?.status === 401) {
+            const rawBody: unknown = error.response.data;
+            const body = rawBody instanceof Blob
+                ? await rawBody.text().then((text) => JSON.parse(text) as ApiErrorPayload).catch(() => null)
+                : rawBody as ApiErrorPayload | undefined;
+            if (!isSessionCurrent(session)) throw stale();
 
-        // Only handle 401 errors that are not from refresh or login endpoints
-        const isAuthEndpoint = originalRequest?.url?.includes('/auth/login')
-            || originalRequest?.url?.includes('/auth/register')
-            || originalRequest?.url?.includes('/auth/refresh');
-
-        if (
-            axios.isAxiosError(error)
-            && error.response?.status === 401
-            && !isAuthEndpoint
-            && !originalRequest._retry
-        ) {
-            const errorData = error.response?.data?.error;
-            const isTokenExpired = errorData?.code === 'TOKEN_EXPIRED';
-
-            if (isTokenExpired) {
-                const refreshToken = authService.getRefreshToken();
-
-                if (!refreshToken) {
-                    authService.clearTokens();
-                    window.location.href = '/login';
-                    return Promise.reject(error);
-                }
-
-                if (isRefreshing) {
-                    // Queue this request while refresh is in progress
-                    return new Promise((resolve, reject) => {
-                        failedQueue.push({ resolve, reject });
-                    }).then((token) => {
-                        originalRequest.headers.Authorization = `Bearer ${token}`;
-                        return api(originalRequest);
-                    });
-                }
-
-                originalRequest._retry = true;
-                isRefreshing = true;
-
-                try {
-                    const result = await authService.refresh(refreshToken);
-
-                    if (result) {
-                        processQueue(null, result.token);
-                        originalRequest.headers.Authorization = `Bearer ${result.token}`;
-                        return api(originalRequest);
-                    }
-
-                    // Refresh failed
-                    processQueue(error, null);
-                    authService.clearTokens();
-                    window.location.href = '/login';
-                    return Promise.reject(error);
-                } catch (refreshError) {
-                    processQueue(refreshError, null);
-                    authService.clearTokens();
-                    window.location.href = '/login';
-                    return Promise.reject(refreshError);
-                } finally {
-                    isRefreshing = false;
-                }
+            if (body?.error?.code === 'TOKEN_EXPIRED' && !request.retried) {
+                request.retried = true;
+                const token = await refreshSession(session, String(request.headers.Authorization || ''));
+                if (!isSessionCurrent(session)) throw stale();
+                if (token) return api(request);
             }
-
-            // Non-expired 401 (invalid token, user inactive, etc.)
-            if (error.response) {
-                authService.clearTokens();
-                window.location.href = '/login';
-            }
+            authService.clearTokens();
+            window.location.assign('/login');
         }
 
         if (isNetworkError(error)) {
@@ -178,7 +145,7 @@ api.interceptors.response.use(
         }
 
         if (error.response && error.response.status >= 500) {
-            Sentry.captureException(error);
+            reportError(new Error(`La API devolvió el estado ${error.response.status}`));
         }
 
         return Promise.reject(error);

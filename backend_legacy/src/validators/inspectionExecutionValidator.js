@@ -2,8 +2,10 @@ const Joi = require('joi');
 const { AppError } = require('../middlewares/errorHandler');
 
 const decimalField = Joi.number().min(0).precision(2);
+const syncKey = Joi.string().trim().min(1).max(64).optional();
 
 const areaCreateSchema = Joi.object({
+    syncKey,
     name: Joi.string().trim().min(2).required(),
     category: Joi.string().trim().min(2).default('interior'),
     lengthM: decimalField.optional().allow(null),
@@ -14,7 +16,7 @@ const areaCreateSchema = Joi.object({
     sortOrder: Joi.number().integer().min(0).optional()
 });
 
-const areaUpdateSchema = Joi.object({
+const areaUpdateFields = Joi.object({
     name: Joi.string().trim().min(2).optional(),
     category: Joi.string().trim().min(2).optional(),
     lengthM: decimalField.optional().allow(null),
@@ -23,9 +25,11 @@ const areaUpdateSchema = Joi.object({
     notes: Joi.string().trim().optional().allow('', null),
     status: Joi.string().valid('pendiente', 'en_revision', 'observado', 'aprobado').optional(),
     sortOrder: Joi.number().integer().min(0).optional()
-}).min(1);
+});
+const areaUpdateSchema = areaUpdateFields.keys({ expected: areaUpdateFields }).min(1);
 
 const observationCreateSchema = Joi.object({
+    syncKey,
     areaId: Joi.string().uuid().required(),
     title: Joi.string().trim().min(2).required(),
     description: Joi.string().trim().optional().allow('', null).default(''),
@@ -37,7 +41,7 @@ const observationCreateSchema = Joi.object({
     status: Joi.string().valid('pendiente', 'corregido', 'requiere_revision').default('pendiente')
 });
 
-const observationUpdateSchema = Joi.object({
+const observationUpdateFields = Joi.object({
     areaId: Joi.string().uuid().optional(),
     title: Joi.string().trim().min(2).optional(),
     description: Joi.string().trim().optional().allow('', null),
@@ -47,7 +51,8 @@ const observationUpdateSchema = Joi.object({
     metricValue: decimalField.optional().allow(null),
     metricUnit: Joi.string().trim().max(20).optional().allow('', null),
     status: Joi.string().valid('pendiente', 'corregido', 'requiere_revision').optional()
-}).min(1);
+});
+const observationUpdateSchema = observationUpdateFields.keys({ expected: observationUpdateFields }).min(1);
 
 const photoCreateSchema = Joi.object({
     areaId: Joi.string().uuid().optional().allow('', null),
@@ -61,18 +66,33 @@ const photoCreateSchema = Joi.object({
     longitude: decimalField.optional().allow(null)
 });
 
-const photoUpdateSchema = Joi.object({
+const photoUpdateFields = Joi.object({
     caption: Joi.string().trim().optional().allow('', null),
     isMain: Joi.boolean().optional()
-}).min(1);
+});
+const photoUpdateSchema = photoUpdateFields.keys({ expected: photoUpdateFields }).min(1);
+
+const expectedSummarySchema = Joi.object({
+    generalConclusion: Joi.string().max(10000).allow('', null),
+    finalRecommendations: Joi.string().max(10000).allow('', null),
+    metricNotes: Joi.string().max(10000).allow('', null),
+    reportStatus: Joi.string().valid('borrador', 'listo_para_revision', 'aprobado')
+});
 
 const summaryUpdateSchema = Joi.object({
+    expected: expectedSummarySchema,
     generalConclusion: Joi.string().trim().optional().allow('', null),
     finalRecommendations: Joi.string().trim().optional().allow('', null),
+    metricNotes: Joi.string().trim().max(10000).optional().allow('', null),
     reportStatus: Joi.string().valid('borrador', 'listo_para_revision', 'aprobado').optional()
 }).min(1);
 
 const completeInspectionSchema = Joi.object({
+    completionId: Joi.string().uuid().optional(),
+    expected: expectedSummarySchema,
+    generalConclusion: summaryUpdateSchema.extract('generalConclusion'),
+    finalRecommendations: summaryUpdateSchema.extract('finalRecommendations'),
+    metricNotes: summaryUpdateSchema.extract('metricNotes'),
     reportStatus: Joi.string().valid('listo_para_revision', 'aprobado').optional()
 });
 

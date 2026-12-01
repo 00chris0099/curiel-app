@@ -3,14 +3,26 @@ const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
 const { prisma } = require('../lib/databases');
 const config = require('../config');
+const logger = require('../utils/logger');
+const { AppError } = require('../middlewares/errorHandler');
 const { createAuditLog } = require('../middlewares/auditLog');
 const { sendEmail } = require('../services/emailService');
 const { welcomeEmail, passwordResetEmail } = require('../utils/emailTemplates');
+const { removeTokens } = require('../services/googleTokenStore');
+const { cancelAuthorizations } = require('../services/googleOAuthService');
 
 const formatUser = (user, roles) => {
     const roleNames = (roles || []).map(r => r.role?.name || r.name);
     return {
-        ...user,
+        id: user.id,
+        fullName: user.fullName,
+        email: user.email,
+        phone: user.phone,
+        isActive: user.isActive,
+        isMasterAdmin: user.isMasterAdmin,
+        createdBy: user.createdBy,
+        createdAt: user.createdAt,
+        updatedAt: user.updatedAt,
         roles: roleNames,
         role: roleNames.length ? roleNames[0] : null
     };
@@ -37,11 +49,11 @@ const parseExpiresIn = (expiresIn) => {
 
 const generateToken = () => crypto.randomBytes(32).toString('hex');
 
-const createRefreshToken = async (userId, req) => {
+const createRefreshToken = async (userId, req, store = prisma.auth) => {
     const refreshExpiresIn = config.jwt.refreshExpiresIn || '30d';
     const expiresAt = new Date(Date.now() + parseExpiresIn(refreshExpiresIn));
 
-    const refreshToken = await prisma.auth.refreshToken.create({
+    const refreshToken = await store.refreshToken.create({
         data: {
             token: generateToken(),
             userId,
@@ -108,25 +120,11 @@ const login = async (req, res, next) => {
 
         await createAuditLog(user.id, 'login', 'User', user.id);
 
-        const responseUser = {
-            id: user.id,
-            fullName: user.fullName,
-            email: user.email,
-            phone: user.phone,
-            isActive: user.isActive,
-            isMasterAdmin: user.isMasterAdmin,
-            createdBy: user.createdBy,
-            createdAt: user.createdAt,
-            updatedAt: user.updatedAt,
-            roles,
-            role: roles.length ? roles[0] : null
-        };
-
         res.json({
             success: true,
             message: 'Login exitoso',
             data: {
-                user: responseUser,
+                user: formatUser(user, user.roles),
                 token: accessToken,
                 refreshToken
             }
@@ -389,13 +387,18 @@ const refreshToken = async (req, res, next) => {
 
         const roles = user.roles.map(r => r.role.name);
 
-        const newRefreshToken = await createRefreshToken(user.id, req);
-        await prisma.auth.refreshToken.update({
-            where: { id: storedToken.id },
-            data: {
-                revokedAt: new Date(),
-                replacedByToken: newRefreshToken.token
-            }
+        const newRefreshToken = await prisma.auth.$transaction(async (tx) => {
+            const claimed = await tx.refreshToken.updateMany({
+                where: { id: storedToken.id, revokedAt: null, expiresAt: { gt: new Date() } },
+                data: { revokedAt: new Date() }
+            });
+            if (!claimed.count) throw new AppError('La sesión se está renovando en otra pestaña', 409, 'REFRESH_CONCURRENT');
+            const replacement = await createRefreshToken(user.id, req, tx);
+            await tx.refreshToken.update({
+                where: { id: storedToken.id },
+                data: { replacedByToken: replacement.token }
+            });
+            return replacement;
         });
 
         const accessToken = generateAccessToken({
@@ -428,7 +431,7 @@ const logout = async (req, res, next) => {
             const storedToken = await prisma.auth.refreshToken.findUnique({
                 where: { token }
             });
-            if (storedToken) {
+            if (storedToken?.userId === req.userId) {
                 await prisma.auth.refreshToken.update({
                     where: { id: storedToken.id },
                     data: { revokedAt: new Date() }
@@ -437,6 +440,8 @@ const logout = async (req, res, next) => {
         }
 
         if (req.userId) {
+            cancelAuthorizations(req.userId);
+            removeTokens(req.userId);
             await createAuditLog(req.userId, 'logout', 'User', req.userId);
         }
 
@@ -457,7 +462,7 @@ const forgotPassword = async (req, res, next) => {
             where: { email }
         });
 
-        if (!user) {
+        if (!user?.isActive) {
             return res.json({
                 success: true,
                 message: 'Si el email esta registrado, recibiras un enlace para restablecer tu contrasena.'
@@ -483,7 +488,13 @@ const forgotPassword = async (req, res, next) => {
         const resetUrl = `${config.urls.frontend}/reset-password?token=${resetToken}`;
         const { subject, html } = passwordResetEmail(user, resetUrl);
 
-        await sendEmail({ to: user.email, subject, html });
+        try {
+            const result = await sendEmail({ to: user.email, subject, html });
+            if (result?.success === false || result?.dryRun) logger.warn('No se confirmó la entrega del correo de recuperación');
+        } catch {
+            // Mantener la misma respuesta pública, independientemente de si existe la cuenta.
+            logger.warn('No se pudo enviar el correo de recuperación');
+        }
 
         await createAuditLog(user.id, 'forgot_password', 'User', user.id);
 
@@ -544,19 +555,19 @@ const resetPassword = async (req, res, next) => {
         }
 
         const passwordHash = await bcrypt.hash(newPassword, 10);
-        await prisma.auth.user.update({
-            where: { id: user.id },
-            data: { passwordHash }
+        await prisma.auth.$transaction(async (tx) => {
+            // Bloquear primero al usuario: dos enlaces del mismo usuario no se consumen a la vez.
+            await tx.user.update({ where: { id: user.id }, data: { passwordHash } });
+            const claimed = await tx.passwordResetToken.updateMany({
+                where: { id: resetTokenRecord.id, usedAt: null, expiresAt: { gt: new Date() } },
+                data: { usedAt: new Date() }
+            });
+            if (!claimed.count) throw new AppError('El enlace ya se usó o expiró', 400, 'RESET_TOKEN_UNAVAILABLE');
+            await tx.passwordResetToken.updateMany({ where: { userId: user.id, usedAt: null }, data: { usedAt: new Date() } });
+            await tx.refreshToken.deleteMany({ where: { userId: user.id } });
         });
-
-        await prisma.auth.passwordResetToken.update({
-            where: { id: resetTokenRecord.id },
-            data: { usedAt: new Date() }
-        });
-
-        await prisma.auth.refreshToken.deleteMany({
-            where: { userId: user.id }
-        });
+        cancelAuthorizations(user.id);
+        removeTokens(user.id);
 
         await createAuditLog(user.id, 'reset_password', 'User', user.id);
 

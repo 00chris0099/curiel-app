@@ -23,7 +23,7 @@ backend/
 │   ├── middlewares/      # Auth, errores, validación, audit
 │   ├── models/           # Modelos Sequelize (PostgreSQL)
 │   ├── routes/           # Definición de rutas
-│   ├── utils/            # Utilidades (responses, n8n)
+│   ├── utils/            # Utilidades (respuestas, trazas y archivos)
 │   └── server.js         # Punto de entrada
 ├── .env                  # Variables de entorno
 └── package.json
@@ -250,7 +250,7 @@ router.delete('/inspections/:id', authenticate, authorize('admin'), deleteInspec
 **Efectos:**
 - Cambia `status` a `finalizada`
 - Registra `completedDate`
-- Dispara webhook de n8n (si configurado)
+- Registra avisos dentro de CURIEL; SMTP se configura en la API.
 - Crea audit log
 
 **Respuesta exitosa (200):**

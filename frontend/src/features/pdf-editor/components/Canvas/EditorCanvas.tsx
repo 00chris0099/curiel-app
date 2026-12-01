@@ -68,38 +68,6 @@ export function EditorCanvas({ onCanvasReady }: EditorCanvasProps) {
     return () => observer.disconnect();
   }, []);
 
-  // Load PDF page background onto the canvas
-  useEffect(() => {
-    const canvas = getCanvas();
-    if (!canvas || pages.length === 0) return;
-
-    const page = pages[currentPageIndex];
-    if (!page?.backgroundDataUrl) return;
-
-    const pageW = page.width;
-    const pageH = page.height;
-
-    canvas.setDimensions({ width: pageW, height: pageH });
-    canvas.backgroundColor = '#ffffff';
-    canvas.renderAll();
-
-    FabricImage.fromURL(page.backgroundDataUrl).then((img) => {
-      img.set({
-        selectable: false,
-        evented: false,
-        hoverCursor: 'default',
-        excludeFromExport: false,
-      });
-      bgImageRef.current = img;
-      canvas.backgroundImage = img;
-      canvas.renderAll();
-
-      fitToContainer();
-    }).catch((err) => {
-      console.error('[EditorCanvas] Failed to load background:', err);
-    });
-  }, [pages, currentPageIndex, getCanvas]);
-
   // Fit to container
   const fitToContainer = useCallback(() => {
     const canvas = getCanvas();
@@ -117,6 +85,41 @@ export function EditorCanvas({ onCanvasReady }: EditorCanvasProps) {
     const store = useEditorStore.getState();
     store.setZoom(fitZoom);
   }, [getCanvas, pages, currentPageIndex, containerSize]);
+
+  // Load PDF page background onto the canvas
+  useEffect(() => {
+    const canvas = getCanvas();
+    if (!canvas || pages.length === 0) return;
+
+    const page = pages[currentPageIndex];
+    if (!page?.backgroundDataUrl) return;
+
+    const pageW = page.width;
+    const pageH = page.height;
+
+    canvas.setDimensions({ width: pageW, height: pageH });
+    canvas.backgroundColor = '#ffffff';
+    canvas.renderAll();
+
+    let cancelled = false;
+    FabricImage.fromURL(page.backgroundDataUrl).then((img) => {
+      if (cancelled) return;
+      img.set({
+        selectable: false,
+        evented: false,
+        hoverCursor: 'default',
+        excludeFromExport: false,
+      });
+      bgImageRef.current = img;
+      canvas.backgroundImage = img;
+      canvas.renderAll();
+
+      fitToContainer();
+    }).catch((err) => {
+      console.error('[EditorCanvas] Failed to load background:', err);
+    });
+    return () => { cancelled = true; };
+  }, [pages, currentPageIndex, getCanvas, fitToContainer]);
 
   // Apply zoom via CSS transform
   useEffect(() => {

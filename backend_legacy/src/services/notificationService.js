@@ -1,8 +1,5 @@
 const { prisma } = require('../lib/databases');
 const { AppError } = require('../middlewares/errorHandler');
-const { triggerN8nWebhook } = require('../utils/n8n');
-const notificationPreferenceService = require('./notificationPreferenceService');
-const logger = require('../utils/logger');
 
 class NotificationService {
     async getNotifications(userId, { page = 1, limit = 20 } = {}) {
@@ -13,7 +10,7 @@ class NotificationService {
         const [notifications, total] = await Promise.all([
             prisma.notificaciones.notification.findMany({
                 where: { userId },
-                orderBy: { createdAt: 'desc' },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
                 take: safeLimit,
                 skip
             }),
@@ -70,7 +67,8 @@ class NotificationService {
                 channel: payload.channel || 'in_app',
                 priority: payload.priority || 'normal',
                 category: payload.category || 'system',
-                metadata: payload.metadata || undefined
+                metadata: payload.metadata || undefined,
+                ...(payload.sendEmail ? { emailNextAttempt: new Date() } : {})
             }
         });
     }
@@ -89,7 +87,8 @@ class NotificationService {
                 channel: payload.channel || 'in_app',
                 priority: payload.priority || 'normal',
                 category: payload.category || 'system',
-                metadata: payload.metadata || undefined
+                metadata: payload.metadata || undefined,
+                ...(payload.sendEmail ? { emailNextAttempt: new Date() } : {})
             }))
         });
     }
@@ -105,7 +104,7 @@ class NotificationService {
         if (roleIds.length === 0) return [];
 
         const userRoles = await prisma.auth.userRole.findMany({
-            where: { roleId: { in: roleIds } },
+            where: { roleId: { in: roleIds }, user: { isActive: true } },
             select: { userId: true }
         });
 
@@ -116,113 +115,11 @@ class NotificationService {
     }
 
     async createAndNotify(userId, payload) {
-        const notification = await this.createForUser(userId, payload);
-
-        const category = payload.category || 'system';
-
-        if (payload.sendEmail) {
-            const canEmail = await notificationPreferenceService.shouldNotify(userId, category, 'email');
-            if (canEmail) {
-                const user = await prisma.auth.user.findUnique({
-                    where: { id: userId },
-                    select: { email: true, fullName: true }
-                });
-
-                if (user) {
-                    triggerN8nWebhook('userNotification', {
-                        channel: 'email',
-                        type: payload.type,
-                        inspectionId: payload.inspectionId,
-                        inspectionStatus: payload.metadata?.inspectionStatus,
-                        recipient: {
-                            id: userId,
-                            email: user.email,
-                            fullName: user.fullName
-                        },
-                        notificationTitle: payload.title,
-                        notificationMessage: payload.message
-                    });
-
-                    await prisma.notificaciones.notification.update({
-                        where: { id: notification.id },
-                        data: { sentAt: new Date() }
-                    });
-                }
-            }
-        }
-
-        if (payload.sendPush) {
-            const canPush = await notificationPreferenceService.shouldNotify(userId, category, 'push');
-            if (canPush) {
-                const pushTokens = await prisma.notificaciones.pushToken.findMany({
-                    where: { userId, isActive: true }
-                });
-
-                for (const pt of pushTokens) {
-                    triggerN8nWebhook('pushNotification', {
-                        token: pt.token,
-                        platform: pt.platform,
-                        title: payload.title,
-                        body: payload.message,
-                        data: {
-                            type: payload.type,
-                            inspectionId: payload.inspectionId
-                        }
-                    });
-                }
-            }
-        }
-
-        return notification;
+        return this.createForUser(userId, payload);
     }
 
     async createAndNotifyForUsers(userIds, payload) {
-        const uniqueUserIds = [...new Set(userIds.filter(Boolean))];
-        if (!uniqueUserIds.length) return [];
-
-        const result = await this.createForUsers(uniqueUserIds, payload);
-
-        const category = payload.category || 'system';
-
-        for (const userId of uniqueUserIds) {
-            if (payload.sendEmail) {
-                const canEmail = await notificationPreferenceService.shouldNotify(userId, category, 'email');
-                if (canEmail) {
-                    const user = await prisma.auth.user.findUnique({
-                        where: { id: userId },
-                        select: { email: true, fullName: true }
-                    });
-
-                    if (user) {
-                        triggerN8nWebhook('userNotification', {
-                            channel: 'email',
-                            type: payload.type,
-                            inspectionId: payload.inspectionId,
-                            inspectionStatus: payload.metadata?.inspectionStatus,
-                            recipient: {
-                                id: userId,
-                                email: user.email,
-                                fullName: user.fullName
-                            },
-                            notificationTitle: payload.title,
-                            notificationMessage: payload.message
-                        });
-                    }
-                }
-            }
-        }
-
-        await prisma.notificaciones.notification.updateMany({
-            where: {
-                userId: { in: uniqueUserIds },
-                type: payload.type,
-                inspectionId: payload.inspectionId || undefined,
-                sentAt: null
-            },
-            data: { sentAt: new Date() }
-        });
-
-        return result;
+        return this.createForUsers(userIds, payload);
     }
 
     async createAndNotifyForRoles(roleNames, payload, excludeUserIds = []) {
@@ -235,7 +132,7 @@ class NotificationService {
         if (roleIds.length === 0) return [];
 
         const userRoles = await prisma.auth.userRole.findMany({
-            where: { roleId: { in: roleIds } },
+            where: { roleId: { in: roleIds }, user: { isActive: true } },
             select: { userId: true }
         });
 
@@ -262,9 +159,9 @@ class NotificationService {
         });
     }
 
-    async removePushToken(token) {
+    async removePushToken(token, userId) {
         return prisma.notificaciones.pushToken.updateMany({
-            where: { token },
+            where: { token, userId },
             data: { isActive: false }
         });
     }

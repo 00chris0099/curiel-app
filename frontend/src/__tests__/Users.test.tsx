@@ -23,7 +23,7 @@ vi.mock('../services/user.service', () => ({
 }));
 
 vi.mock('../api/axios', () => ({
-    getApiErrorMessage: vi.fn((_error: any, fallback: string) => fallback)
+    getApiErrorMessage: vi.fn((_error: unknown, fallback: string) => fallback)
 }));
 
 import { Users } from '../pages/Users';
@@ -91,10 +91,10 @@ describe('Users Component', () => {
         );
 
         await waitFor(() => {
-            expect(screen.getByText('admin@curiel.com')).toBeDefined();
+            expect(screen.getAllByText('admin@curiel.com').length).toBeGreaterThan(0);
         }, { timeout: 5000 });
 
-        expect(screen.getByText('inspector@curiel.com')).toBeDefined();
+        expect(screen.getAllByText('inspector@curiel.com').length).toBeGreaterThan(0);
     });
 
     it('muestra boton de nuevo usuario despues de cargar', async () => {
@@ -105,7 +105,7 @@ describe('Users Component', () => {
         );
 
         await waitFor(() => {
-            expect(screen.getByText('Nuevo Usuario')).toBeDefined();
+            expect(screen.getByRole('button', { name: /nuevo usuario/i })).toBeInTheDocument();
         }, { timeout: 5000 });
     });
 

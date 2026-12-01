@@ -21,31 +21,36 @@ const getTransporter = () => {
         host,
         port,
         secure,
+        requireTLS: !secure,
+        connectionTimeout: 10000,
+        greetingTimeout: 10000,
+        socketTimeout: 20000,
         auth: { user, pass }
     });
 
     return transporter;
 };
 
-const sendEmail = async ({ to, subject, html, text }) => {
+const sendEmail = async ({ to, subject, html, text, messageId }) => {
     const transport = getTransporter();
     const from = `"${config.email.from.name}" <${config.email.from.email}>`;
 
-    const mailOptions = { from, to, subject, html, text };
+    const mailOptions = { from, to, subject, html, text, messageId };
 
     if (!transport) {
-        logger.info('[DRY-RUN] Email would be sent', { to, subject });
+        logger.info('[DRY-RUN] Correo no entregado: SMTP sin configurar');
         emailsSent.inc({ status: 'dry_run', type: 'unknown' });
         return { success: true, dryRun: true };
     }
 
     try {
         const info = await transport.sendMail(mailOptions);
-        logger.info('Email enviado', { messageId: info.messageId, to, subject });
+        if (Array.isArray(info.accepted) && !info.accepted.length) throw new Error('SMTP no aceptó al destinatario');
+        logger.info('Correo aceptado por SMTP', { messageId: info.messageId });
         emailsSent.inc({ status: 'sent', type: 'unknown' });
         return { success: true, messageId: info.messageId };
     } catch (error) {
-        logger.error('Email send failed', { error: error.message, to, subject });
+        logger.error('SMTP no confirmó el correo', { code: error.code, responseCode: error.responseCode });
         emailsSent.inc({ status: 'failed', type: 'unknown' });
         return { success: false, error: error.message };
     }

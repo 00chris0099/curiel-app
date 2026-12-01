@@ -1,68 +1,32 @@
-const puppeteer = require('puppeteer');
 const fs = require('fs');
+const { createHash } = require('crypto');
 const config = require('../config');
 const logger = require('../utils/logger');
 const { prisma } = require('../lib/databases');
 const { AppError } = require('../middlewares/errorHandler');
-const { buildInspectionReportHtml } = require('../pdf/inspectionReportTemplate');
-const { uploadPdf } = require('../utils/cloudinaryStorage');
-const pdfCacheService = require('./pdfCacheService');
+const { buildInspectionReportHtml, buildReportModel, usesLegacyLayout, usesCorporateArchive, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, escapeHtml } = require('../pdf/inspectionReportTemplate');
+const { corporatePrintOptions } = require('../pdf/historical/inspectionReportLayoutA4');
+const { loadReportMedia } = require('../pdf/reportMedia');
 const adminSignatureService = require('./adminSignatureService');
+const reportJobQueue = require('./reportJobQueue');
+const reportFileCache = require('./reportFileCache');
 
-/**
- * Fetches a Cloudinary (or any HTTP) image URL and returns a base64 data URI.
- * Falls back to the original URL if the fetch fails or times out.
- * @param {string} url
- * @param {number} [width=800]
- * @returns {Promise<string>}
- */
-async function fetchImageAsBase64(url, width = 800) {
-    if (!url || typeof url !== 'string') return url || '';
+// Incrementar al cambiar las plantillas o el contrato visual.
+const REPORT_TEMPLATE_VERSION = '3.5.0';
+const mediaInFlight = new Map();
 
-    // Build an optimized Cloudinary URL before fetching
-    let fetchUrl = url;
-    if (url.includes('res.cloudinary.com') && url.includes('/upload/') &&
-        !url.includes('/upload/f_auto') && !url.includes('/upload/w_')) {
-        fetchUrl = url.replace('/upload/', `/upload/f_auto,q_auto,w_${width}/`);
-    }
-
-    try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 5000);
-        const response = await fetch(fetchUrl, { signal: controller.signal });
-        clearTimeout(timer);
-        if (!response.ok) return url;
-        const arrayBuffer = await response.arrayBuffer();
-        const contentType = response.headers.get('content-type') || 'image/jpeg';
-        const base64 = Buffer.from(arrayBuffer).toString('base64');
-        return `data:${contentType.split(';')[0]};base64,${base64}`;
-    } catch {
-        return url; // fallback to original URL on any error
-    }
+function versionReport(report) {
+    const { generatedAt: _generatedAt, ...content } = report;
+    return createHash('sha256').update(JSON.stringify([REPORT_TEMPLATE_VERSION, content])).digest('hex');
 }
 
-/**
- * Converts all photo `url` fields in the photos array to base64 data URIs.
- * Fetches up to `concurrency` images in parallel.
- * @param {Array<{url?: string, [key: string]: any}>} photos
- * @param {number} [concurrency=6]
- * @returns {Promise<Array>}
- */
-async function prefetchPhotosAsBase64(photos, concurrency = 6) {
-    if (!photos || !photos.length) return photos;
-
-    const results = [...photos];
-    for (let i = 0; i < results.length; i += concurrency) {
-        const batch = results.slice(i, i + concurrency);
-        await Promise.all(
-            batch.map(async (photo, batchIdx) => {
-                if (!photo || !photo.url) return;
-                const b64 = await fetchImageAsBase64(photo.url, 800);
-                results[i + batchIdx] = { ...photo, url: b64 };
-            })
-        );
+function snapshotMedia(version, report) {
+    let pending = mediaInFlight.get(version);
+    if (!pending) {
+        pending = loadReportMedia(report, buildReportModel(report)).finally(() => mediaInFlight.delete(version));
+        mediaInFlight.set(version, pending);
     }
-    return results;
+    return pending;
 }
 
 const severityOrder = {
@@ -99,11 +63,6 @@ const defaultExecutablePath =
     process.env.CHROME_BIN ||
     '/usr/bin/chromium';
 
-const REPORT_TEMPLATE_VERSION = '2.1.0';
-
-const pdfBufferCache = new Map();
-const PDF_BUFFER_TTL = 2 * 60 * 60 * 1000;
-
 // Reutilizar el navegador entre generaciones evita el costo de lanzar Chromium por cada informe.
 let sharedBrowser = null;
 let sharedBrowserPromise = null;
@@ -115,18 +74,17 @@ async function getSharedBrowser(executablePath) {
     if (sharedBrowserPromise) {
         return sharedBrowserPromise;
     }
-    sharedBrowserPromise = puppeteer.launch({
+    sharedBrowserPromise = import('puppeteer').then(puppeteer => puppeteer.launch({
         executablePath,
-        headless: 'new',
+        headless: true,
         args: [
             '--no-sandbox',
             '--disable-setuid-sandbox',
             '--disable-dev-shm-usage',
             '--disable-gpu',
-            '--disable-web-security',
             '--font-render-hinting=medium'
         ]
-    })
+    }))
         .then((browser) => {
             sharedBrowser = browser;
             sharedBrowserPromise = null;
@@ -155,150 +113,132 @@ async function closeSharedBrowser() {
 }
 
 class InspectionReportService {
-    async generateInspectionReport(inspectionId, userId, userRole, isMasterAdmin = false) {
-        const inspection = await prisma.inspecciones.inspection.findUnique({
-            where: { id: inspectionId },
-            include: {
-                statusHistory: { orderBy: { createdAt: 'desc' }, take: 1 }
-            }
-        });
-
-        if (!inspection) {
-            throw new AppError('Inspección no encontrada', 404, 'INSPECTION_NOT_FOUND');
+    async loadSnapshot(inspection, tx) {
+        const db = tx || prisma.inspecciones;
+        if (!tx && inspection.status === 'finalizada') {
+            const archived = await db.finalInspectionReport.findUnique({ where: { inspectionId: inspection.id } });
+            if (archived) return { report: archived.snapshot, version: archived.version, archived: true };
         }
-
-        if (!isMasterAdmin && ['admin', 'arquitecto'].includes(userRole)) {
-            return this._buildReportPayload(inspection, inspectionId);
-        }
-
-        if (!isMasterAdmin && userRole === 'inspector') {
-            if (inspection.inspectorId !== userId) {
-                throw new AppError('No tienes permisos para generar este informe', 403, 'FORBIDDEN');
-            }
-            if (!['lista_revision', 'finalizada'].includes(inspection.status)) {
-                throw new AppError('El inspector solo puede generar informes cuando la inspección está lista para revisión o finalizada', 403, 'FORBIDDEN');
-            }
-        } else if (!isMasterAdmin) {
-            throw new AppError('No tienes permisos para generar este informe', 403, 'FORBIDDEN');
-        }
-
-        return this._buildReportPayload(inspection, inspectionId);
-    }
-
-    async _buildReportPayload(inspection, inspectionId) {
-        const [areas, observations, photos, summary, signatures] = await Promise.all([
-            prisma.inspecciones.inspectionArea.findMany({
+        const inspectionId = inspection.id;
+        const [areas, observations, photos, summary, signatures, adminSignature, inspector] = await Promise.all([
+            db.inspectionArea.findMany({
                 where: { inspectionId },
-                orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
+                orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }]
             }),
-            prisma.inspecciones.inspectionObservation.findMany({
+            db.inspectionObservation.findMany({
                 where: { inspectionId },
-                orderBy: [{ areaId: 'asc' }, { createdAt: 'asc' }]
+                orderBy: [{ areaId: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }]
             }),
-            prisma.media.photo.findMany({
+            db.photo.findMany({
                 where: { inspectionId },
-                orderBy: { createdAt: 'asc' }
+                orderBy: [{ createdAt: 'asc' }, { id: 'asc' }]
             }),
-            prisma.inspecciones.inspectionSummary.findUnique({
+            db.inspectionSummary.findUnique({
                 where: { inspectionId }
             }),
-            prisma.media.signature.findMany({
-                where: { inspectionId }
-            })
+            db.signature.findMany({
+                where: { inspectionId },
+                orderBy: [{ createdAt: 'desc' }, { id: 'asc' }]
+            }),
+            adminSignatureService.getSignature(db, Boolean(tx)),
+            inspection.inspectorId ? db.user.findUnique({
+                where: { id: inspection.inspectorId },
+                select: { fullName: true, roles: { select: { role: { select: { name: true } } } } }
+            }) : null
         ]);
 
         const metadata = this._parseInspectionMetadata(inspection.notes);
         const sortedAreas = this._sortAreas(areas.map(a => ({ ...a })));
+        const areaOrder = new Map(sortedAreas.map((area, index) => [area.id, index]));
         const sortedObservations = observations
             .map(obs => ({ ...obs }))
             .sort((left, right) => {
-                const leftArea = sortedAreas.findIndex(a => a.id === left.areaId);
-                const rightArea = sortedAreas.findIndex(a => a.id === right.areaId);
+                const leftArea = areaOrder.get(left.areaId) ?? sortedAreas.length;
+                const rightArea = areaOrder.get(right.areaId) ?? sortedAreas.length;
                 if (leftArea !== rightArea) return leftArea - rightArea;
                 return (severityOrder[left.severity] ?? 99) - (severityOrder[right.severity] ?? 99);
             });
-        const serializedPhotos = photos.map(p => ({ ...p }));
-        const inspectorSignature = signatures.find(s => s.signatureType === 'inspector') || null;
-        const adminSignature = await adminSignatureService.getSignature();
 
-        const contentHash = pdfCacheService.computeContentHash({
-            templateVersion: REPORT_TEMPLATE_VERSION,
-            areas: sortedAreas,
-            observations: sortedObservations,
-            photos: serializedPhotos,
-            summary,
-            metadata
-        });
-
-        const cached = await pdfCacheService.getCachedReport(inspectionId);
-        if (cached && cached.contentHash === contentHash) {
-            const memBuf = pdfBufferCache.get(inspectionId);
-            if (memBuf && Date.now() - memBuf.ts < PDF_BUFFER_TTL) {
-                logger.info('PDF cache hit (memory)', { inspectionId });
-                return {
-                    buffer: memBuf.buffer,
-                    filename: this._buildFileName(inspection),
-                    cloudUrl: cached.cloudUrl,
-                    cloudExpiresAt: cached.expiresAt,
-                    fromCache: true
-                };
-            }
-            if (cached.cloudUrl) {
-                logger.info('PDF cache hit (DB cloud URL, fetching buffer)', { inspectionId });
-                try {
-                    const response = await fetch(cached.cloudUrl);
-                    if (response.ok) {
-                        const arrayBuf = await response.arrayBuffer();
-                        const cloudBuffer = Buffer.from(arrayBuf);
-                        if (cloudBuffer.length >= 1000 && cloudBuffer.subarray(0, 4).toString() === '%PDF') {
-                            pdfBufferCache.set(inspectionId, { buffer: cloudBuffer, ts: Date.now() });
-                            return {
-                                buffer: cloudBuffer,
-                                filename: this._buildFileName(inspection),
-                                cloudUrl: cached.cloudUrl,
-                                cloudExpiresAt: cached.expiresAt,
-                                fromCache: true
-                            };
-                        }
-                    }
-                } catch (fetchErr) {
-                    logger.warn('Cloud fetch failed, regenerating PDF', { error: fetchErr.message });
-                }
-            }
-            logger.info('PDF cache hit (DB, regenerating buffer)', { inspectionId });
-        }
-
-        const recommendationGroups = this._buildRecommendationGroups(sortedObservations, summary);
-
-        // Pre-fetch all photos as base64 so Puppeteer makes zero external requests.
-        // This moves the network wait to Node.js (fast, no Chromium thread deadlocks).
-        logger.info('Pre-fetching photos as base64', { count: serializedPhotos.length, inspectionId });
-        const base64Photos = await prefetchPhotosAsBase64(serializedPhotos, 6);
-
-        // Also prefetch inspector and admin signatures if they have URLs
-        let base64InspectorSig = inspectorSignature ? { ...inspectorSignature } : null;
-        if (base64InspectorSig?.url) {
-            base64InspectorSig.url = await fetchImageAsBase64(base64InspectorSig.url, 400);
-        }
-        let base64AdminSig = adminSignature ? { ...adminSignature } : null;
-        if (base64AdminSig?.url) {
-            base64AdminSig.url = await fetchImageAsBase64(base64AdminSig.url, 400);
-        }
-
-        logger.info('Photos pre-fetched, building HTML', { inspectionId });
-        const html = buildInspectionReportHtml({
-            inspection: { ...inspection },
+        const inspectorSignature = signatures.find(s => s.signatureType === 'inspector');
+        const roleNames = inspector?.roles.map(({ role }) => role.name) || [];
+        const report = {
+            inspection: {
+                id: inspectionId, projectName: inspection.projectName, clientName: inspection.clientName,
+                address: inspection.address, state: inspection.state, city: inspection.city, scheduledDate: inspection.scheduledDate,
+                inspectionType: inspection.inspectionType,
+                inspector: inspector && {
+                    fullName: inspector.fullName,
+                    role: roleNames.includes('arquitecto') ? 'arquitecto' : 'inspector',
+                },
+            },
             metadata,
-            areas: sortedAreas,
-            observations: sortedObservations,
-            photos: base64Photos,
-            summary: summary ? { ...summary } : null,
-            recommendations: recommendationGroups,
-            inspectorSignature: base64InspectorSig,
-            adminSignature: base64AdminSig,
-            logoUrl: config.pdf.companyLogo,
-            generatedAt: new Date().toISOString()
-        });
+            areas: sortedAreas.map(({ id, name, calculatedAreaM2 }) => ({ id, name, calculatedAreaM2 })),
+            observations: sortedObservations.map(({ id, areaId, title, description, severity, type, recommendation, metricValue, metricUnit }) =>
+                ({ id, areaId, title, description, severity, type, recommendation, metricValue, metricUnit })),
+            photos: photos.map(({ id, url, type, areaId, observationId, caption, isMain, createdAt }) =>
+                ({ id, url, type, areaId, observationId, caption, isMain, createdAt })),
+            summary: summary ? {
+                generalConclusion: summary.generalConclusion,
+                metricNotes: summary.metricNotes,
+                finalRecommendations: summary.finalRecommendations,
+            } : null,
+            recommendations: this._buildRecommendationGroups(sortedObservations, summary),
+            inspectorSignature: inspectorSignature ? { signatureUrl: inspectorSignature.signatureUrl } : null,
+            adminSignature,
+            companyTagline: config.pdf.companyTagline,
+            layoutVersion: DEPAINSPECT_LAYOUT_ID,
+            generatedAt: inspection.createdAt || inspection.scheduledDate
+        };
+        return { report, version: versionReport(report) };
+    }
+
+    async getExportScope(inspection, requested) {
+        if (!requested) return this.loadSnapshot(inspection);
+        if (inspection.status === 'finalizada') {
+            const record = await prisma.inspecciones.finalInspectionReport.findUnique({
+                where: { inspectionId: inspection.id }, select: { version: true },
+            });
+            if (record && record.version !== requested) {
+                throw new AppError('La inspección cambió. Actualiza la vista previa para descargar la última versión.', 409, 'REPORT_VERSION_CHANGED');
+            }
+            return { version: requested, archived: Boolean(record) };
+        }
+        // A draft is checked against the latest inspection at download time.
+        // Polling its job should not reload every observation and photo.
+        return { version: requested, archived: false };
+    }
+
+    async findExport({ version, report, archived }, format) {
+        const file = await reportFileCache.find(report.inspection.id, version, format, archived);
+        return file ? { path: file, filename: this._buildFileName(report.inspection, format) } : null;
+    }
+
+    queueExport(snapshot, format, options) {
+        const { version, report, archived } = snapshot;
+        return reportJobQueue.enqueue(report.inspection.id, version, format, async () => {
+            const filename = this._buildFileName(report.inspection, format);
+            const cached = await this.findExport(snapshot, format);
+            if (cached) return cached;
+            if (archived && [HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID].includes(report.layoutVersion)) {
+                const finalFile = await reportFileCache.archiveFromCache(report.inspection.id, version, format);
+                if (finalFile) return { filename, path: finalFile };
+            }
+            const media = await snapshotMedia(version, report);
+            const buffer = format === 'docx'
+                ? await require('../pdf/inspectionReportDocx').buildInspectionReportDocx(report, media)
+                : await this._renderPdf(report, media, { archived });
+            const path = await reportFileCache.save(report.inspection.id, version, format, buffer, archived);
+            return { filename, path };
+        }, { ...options, archived });
+    }
+
+    async _renderPdf(report, media, { archived = false } = {}) {
+        const html = buildInspectionReportHtml(report, { media, archived });
+        const legacyLayout = usesLegacyLayout(report, archived);
+        const corporateArchive = usesCorporateArchive(report, archived);
+        const oldLayout = legacyLayout || corporateArchive;
+        const logo = oldLayout && media.get(buildReportModel(report).logoSrc);
+        const logoSrc = logo && `data:image/${logo.type === 'jpg' ? 'jpeg' : 'png'};base64,${logo.data.toString('base64')}`;
 
         const executablePath = this._resolveExecutablePath();
         let page = null;
@@ -312,23 +252,37 @@ class InspectionReportService {
             await page.setViewport({ width: 1240, height: 1754, deviceScaleFactor: 1.5 });
             page.setDefaultNavigationTimeout(60000);
             page.setDefaultTimeout(60000);
-            await page.setContent(html, { waitUntil: 'domcontentloaded', timeout: 60000 });
-            // All images are now base64 data URIs — no external requests needed.
-            // Just give Chromium a tiny moment to finish layout rendering.
-            await new Promise((res) => setTimeout(res, 500));
+            await page.setOfflineMode(true);
+            await page.setContent(html, { waitUntil: 'load', timeout: 30000 });
+            await page.evaluate(async () => {
+                // eslint-disable-next-line no-undef
+                await Promise.all(Array.from(document.images, (image) => image.decode()));
+            });
 
             const pdfBinary = await page.pdf({
                 format: 'A4',
+                timeout: 60000,
                 printBackground: true,
                 preferCSSPageSize: true,
-                displayHeaderFooter: true,
-                headerTemplate: `
-                    <div style="width:100%; padding:0 18mm; margin:0; font-size:8pt; color:#9ca3af; font-family:Arial,sans-serif;">
-                        <span style="float:right;">Pagina <span class="pageNumber"></span> de <span class="totalPages"></span></span>
+                displayHeaderFooter: oldLayout,
+                ...(legacyLayout ? {
+                    headerTemplate: `
+                    <div style="width:100%; margin:0 18mm; padding:0 0 7px; display:flex; align-items:center; justify-content:space-between; border-bottom:2px solid #24385a; color:#374151; font:9pt Arial,sans-serif;">
+                        ${logoSrc ? `<img src="${logoSrc}" alt="CURIEL" style="max-width:144px; height:40px; object-fit:contain;" />` : '<strong>CURIEL</strong>'}
+                        <span>Protegemos la inversión de tu departamento</span>
                     </div>
                 `,
-                footerTemplate: '<span></span>',
-                margin: { top: '56px', bottom: '60px', left: '0', right: '0' }
+                footerTemplate: `
+                    <div style="width:100%; margin:0 18mm; padding:7px 0 0; display:flex; justify-content:space-between; border-top:1px solid #24385a; color:#374151; font:8pt Arial,sans-serif;">
+                        <span>983 893 067 &nbsp; · &nbsp; info@tudepacheck.com</span>
+                        <span>Página <span class="pageNumber"></span> de <span class="totalPages"></span></span>
+                    </div>
+                `,
+                    margin: { top: '76px', bottom: '58px', left: '0', right: '0' }
+                } : corporateArchive ? corporatePrintOptions(
+                    logoSrc ? `<img src="${logoSrc}" alt="CURIEL" style="max-width:40mm; height:11mm; object-fit:contain;" />` : '',
+                    escapeHtml(report.companyTagline || config.pdf.companyTagline)
+                ) : { margin: { top: 0, bottom: 0, left: 0, right: 0 } })
             });
 
             const pdfBuffer = Buffer.from(pdfBinary);
@@ -343,25 +297,7 @@ class InspectionReportService {
                 throw new AppError('El archivo generado no es un PDF válido', 500, 'INVALID_PDF_HEADER');
             }
 
-            const filename = this._buildFileName(inspection);
-            pdfBufferCache.set(inspectionId, { buffer: pdfBuffer, ts: Date.now() });
-
-            // Subir a Cloudinary en segundo plano de forma no bloqueante
-            uploadPdf(pdfBuffer, filename.replace('.pdf', ''))
-                .then(async (cloudResult) => {
-                    logger.info('PDF subido a Cloudinary en segundo plano', { url: cloudResult.url });
-                    await pdfCacheService.saveCache(inspectionId, cloudResult.url, contentHash);
-                })
-                .catch((cloudError) => {
-                    logger.warn('Fallo subida a Cloudinary en segundo plano', { error: cloudError.message });
-                });
-
-            return {
-                buffer: pdfBuffer,
-                filename,
-                cloudUrl: null,
-                cloudExpiresAt: null,
-            };
+            return pdfBuffer;
         } catch (error) {
             logger.error('PUPPETEER_REPORT_ERROR', {
                 message: error?.message,
@@ -374,7 +310,7 @@ class InspectionReportService {
             }
 
             throw new AppError(
-                error?.message || 'No se pudo generar el PDF de la inspección',
+                'No se pudo generar el PDF de la inspección',
                 500,
                 'PUPPETEER_REPORT_ERROR'
             );
@@ -392,7 +328,11 @@ class InspectionReportService {
             config.pdf.executablePath,
             '/usr/bin/chromium',
             '/usr/bin/chromium-browser',
-            '/usr/bin/google-chrome-stable'
+            '/usr/bin/google-chrome-stable',
+            ...(process.platform === 'win32' ? [
+                'C:/Program Files/Google/Chrome/Application/chrome.exe',
+                'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+            ] : [])
         ].filter(Boolean);
 
         const existingPath = candidates.find(candidate => fs.existsSync(candidate));
@@ -406,7 +346,8 @@ class InspectionReportService {
         if (!match) return {};
 
         try {
-            return JSON.parse(match[1]);
+            const parsed = JSON.parse(match[1]);
+            return parsed && !Array.isArray(parsed) && typeof parsed === 'object' ? parsed : {};
         } catch (error) {
             return {};
         }
@@ -423,7 +364,7 @@ class InspectionReportService {
                 return (leftPriority === -1 ? 999 : leftPriority) - (rightPriority === -1 ? 999 : rightPriority);
             }
 
-            return (left.sortOrder || 999) - (right.sortOrder || 999);
+            return (left.sortOrder ?? 999) - (right.sortOrder ?? 999);
         });
     }
 
@@ -535,7 +476,7 @@ class InspectionReportService {
         return groups;
     }
 
-    _buildFileName(inspection) {
+    _buildFileName(inspection, format) {
         const base = `${inspection.projectName || 'informe'}-${inspection.clientName || 'cliente'}`
             .toLowerCase()
             .normalize('NFD')
@@ -544,8 +485,10 @@ class InspectionReportService {
             .replace(/^-+|-+$/g, '')
             .slice(0, 80);
 
-        return `informe-inspeccion-${base || inspection.id}.pdf`;
+        return `informe-inspeccion-${base || inspection.id}.${format}`;
     }
 }
 
 module.exports = new InspectionReportService();
+module.exports.versionReport = versionReport;
+module.exports.closeSharedBrowser = closeSharedBrowser;

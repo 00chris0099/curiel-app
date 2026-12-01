@@ -43,7 +43,8 @@ describe('Login Component', () => {
             </MemoryRouter>
         );
 
-        expect(screen.getByText('Acceso seguro')).toBeDefined();
+        expect(screen.getByRole('heading', { name: 'Bienvenido de vuelta' })).toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: /google/i })).not.toBeInTheDocument();
         expect(screen.getByRole('button', { name: /iniciar sesi/i })).toBeDefined();
     });
 
@@ -132,7 +133,7 @@ describe('Login Component', () => {
             </MemoryRouter>
         );
 
-        const button = screen.getByRole('button');
+        const button = screen.getByRole('button', { name: /ingresando/i });
         expect(button.getAttribute('disabled')).not.toBeNull();
     });
 
