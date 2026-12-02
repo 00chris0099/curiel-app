@@ -1,6 +1,9 @@
 import { PhotoInputError } from './unsavedPhotos'
 
 const maxPhotoBytes = 10 * 1024 * 1024
+const maxAutomaticPreviewPixels = 16_000_000
+const maxPhotoDecodePixels = 24_000_000
+const fieldCameraLongEdge = 1600
 export const photoGalleryAccept = 'image/jpeg,image/png,image/webp,.heic,.heif'
 
 async function imageType(file: File) {
@@ -56,19 +59,47 @@ export async function createCaptureThumbnail(file: File): Promise<Blob | undefin
         // Do not make older phones decode a full-size capture just to show a preview.
         return
     }
-    const bitmap = await createBoundedBitmap(file, 640, 480, 'low')
+    const size = await dimensions(file)
+    // Resize options do not guarantee that a mobile decoder avoids the full source allocation.
+    if (size && size.width * size.height > maxAutomaticPreviewPixels) return
+    const bitmap = await createImageBitmap(file, bitmapOptions(size, 640, 480, 'low'))
     const canvas = document.createElement('canvas')
     try {
-        const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height))
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale))
-        canvas.height = Math.max(1, Math.round(bitmap.height * scale))
-        const context = canvas.getContext('2d')
-        if (!context) return
-        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+        try {
+            const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height))
+            canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+            canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+            const context = canvas.getContext('2d')
+            if (!context) return
+            context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+        } finally {
+            bitmap.close()
+        }
+        return (await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.75))) ?? undefined
     } finally {
-        bitmap.close()
+        canvas.width = 0
+        canvas.height = 0
     }
-    return (await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.75))) ?? undefined
+}
+
+export async function captureVideoPhoto(video: HTMLVideoElement): Promise<File> {
+    const { videoWidth, videoHeight } = video
+    if (!videoWidth || !videoHeight || video.readyState < 2) throw new Error('La cámara aún no tiene una imagen disponible')
+    const ratio = Math.min(1, fieldCameraLongEdge / Math.max(videoWidth, videoHeight))
+    const canvas = document.createElement('canvas')
+    canvas.width = Math.max(1, Math.round(videoWidth * ratio))
+    canvas.height = Math.max(1, Math.round(videoHeight * ratio))
+    try {
+        const context = canvas.getContext('2d')
+        if (!context) throw new Error('No se pudo capturar la imagen')
+        context.drawImage(video, 0, 0, canvas.width, canvas.height)
+        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9))
+        if (!blob) throw new Error('No se pudo guardar la imagen capturada')
+        return new File([blob], `captura-${Date.now()}.jpg`, { type: 'image/jpeg' })
+    } finally {
+        canvas.width = 0
+        canvas.height = 0
+    }
 }
 
 export function getPhotoRotation(width: number, height: number, quarterTurns: number) {
@@ -96,7 +127,7 @@ async function convertToJpeg(file: File, quarterTurns: number, marks: readonly P
     try {
         if (!source) {
             const size = await dimensions(file)
-            if (size && size.width * size.height > 24_000_000) throw new Error('La cámara entregó una imagen demasiado grande para este equipo')
+            if (size && size.width * size.height > maxPhotoDecodePixels) throw new Error('La cámara entregó una imagen demasiado grande para este equipo')
             url = URL.createObjectURL(file)
             const image = new Image()
             image.src = url
@@ -145,6 +176,9 @@ export async function prepareInspectionPhoto(file: File, quarterTurns = 0, marks
     const type = await imageType(file)
     if (!type) throw new PhotoInputError('La captura no está en un formato admitido. Usa JPG, PNG o WebP; puedes conservar el original.')
     const size = await dimensions(file)
+    if (size && size.width * size.height > maxPhotoDecodePixels) {
+        throw new PhotoInputError('Esta foto tiene demasiada resolución para procesarla sin riesgo en el teléfono. Conserva el original y vuelve a tomarla con la cámara de CURIEL o adjunta una copia más pequeña.')
+    }
     const oversized = size && size.width * size.height > 12_000_000
     if (type === 'heif' || file.size > maxPhotoBytes || oversized || quarterTurns % 4 !== 0 || marks.length) {
         try {

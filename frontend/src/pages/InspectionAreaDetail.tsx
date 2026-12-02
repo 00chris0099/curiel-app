@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
+import { InspectionCamera } from '../components/InspectionCamera';
 import { AutoResizeTextarea } from '../components/AutoResizeTextarea';
 import { Loader } from '../components/Loader';
 import ConnectionStatus from '../components/ConnectionStatus';
@@ -141,8 +142,9 @@ export const InspectionAreaDetail = () => {
     const areaCameraInputRef = useRef<HTMLInputElement>(null);
     const savingPhoto = useRef(false);
     const [isSavingPhoto, setIsSavingPhoto] = useState(false);
+    const [cameraOpen, setCameraOpen] = useState(false);
     const pendingPhoto = areaPhotoForm.file;
-    const { url: previewUrl, loading: previewLoading } = useCapturePreview(pendingPhoto);
+    const { url: previewUrl, loading: previewLoading } = useCapturePreview(pendingPhoto, photoDraft.status === 'saved');
 
     const {
         effectiveOnline: isOnline,
@@ -302,7 +304,7 @@ export const InspectionAreaDetail = () => {
     };
 
     const setAreaPhotoForm = (patch: (values: PhotoFormState) => PhotoFormState) => {
-        void photoDraft.setValue(previous => patch(previous ?? emptyAreaPhotoForm));
+        return photoDraft.setValue(previous => patch(previous ?? emptyAreaPhotoForm));
     };
 
     const prepareObservationPhoto = (observationId: string) => {
@@ -409,12 +411,16 @@ export const InspectionAreaDetail = () => {
         }
     };
 
+    const acceptAreaPhoto = (file: File) => {
+        if (!id || !areaId || !photoDraft.ready || !canEditExecutionContent || savingPhoto.current) return Promise.resolve(false);
+        if (pendingPhoto && pendingPhoto !== file && !window.confirm('¿Reemplazar la captura que todavía no adjuntaste?')) return Promise.resolve(false);
+        return setAreaPhotoForm(form => form.file === file ? form : { ...form, file, quarterTurns: 0 });
+    };
+
     const handleAreaFileSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
         event.target.value = '';
-        if (!file || !id || !areaId || !canEditExecutionContent || savingPhoto.current) return;
-        if (pendingPhoto && !window.confirm('¿Reemplazar la captura que todavía no adjuntaste?')) return;
-        setAreaPhotoForm(form => ({ ...form, file, quarterTurns: 0 }));
+        if (file) void acceptAreaPhoto(file);
     };
 
     const handleSaveAreaPhoto = async () => {
@@ -855,7 +861,7 @@ export const InspectionAreaDetail = () => {
                                 <button
                                     type="button"
                                     onClick={() => areaGalleryInputRef.current?.click()}
-                                    disabled={areaPhotoForm.type === 'observacion' && !areaPhotoForm.observationId}
+                                    disabled={cameraOpen || !photoDraft.ready || isSavingPhoto || (areaPhotoForm.type === 'observacion' && !areaPhotoForm.observationId)}
                                     className="btn btn-secondary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                                 >
                                     <CustomIcon name="image" size="xs" tone="mist" />
@@ -863,14 +869,18 @@ export const InspectionAreaDetail = () => {
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => areaCameraInputRef.current?.click()}
-                                    disabled={areaPhotoForm.type === 'observacion' && !areaPhotoForm.observationId}
+                                    onClick={() => setCameraOpen(true)}
+                                    disabled={cameraOpen || !photoDraft.ready || isSavingPhoto || (areaPhotoForm.type === 'observacion' && !areaPhotoForm.observationId)}
                                     className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                                 >
                                     <CustomIcon name="camera" size="xs" tone="white" />
                                     Cámara
                                 </button>
                             </div>
+                            {cameraOpen && <InspectionCamera onPhoto={acceptAreaPhoto} onClose={() => setCameraOpen(false)} onFallback={() => {
+                                setCameraOpen(false);
+                                areaCameraInputRef.current?.click();
+                            }} />}
                         </div>
                     )}
                     {canEditExecutionContent && (pendingPhoto || areaPhotoForm.caption.trim()) && (
@@ -881,7 +891,7 @@ export const InspectionAreaDetail = () => {
                                     : 'La descripción no tiene una foto. Elige una o quita la descripción.'}
                             </p>
                             {pendingPhoto
-                                ? <button type="button" className="btn btn-primary min-h-11 w-full" onClick={() => void handleSaveAreaPhoto()}>
+                                ? <button type="button" className="btn btn-primary min-h-11 w-full" disabled={cameraOpen || isSavingPhoto} onClick={() => void handleSaveAreaPhoto()}>
                                     {isSavingPhoto ? 'Guardando foto…' : 'Guardar foto'}
                                 </button>
                                 : <button type="button" className="btn btn-secondary min-h-11" onClick={() => {

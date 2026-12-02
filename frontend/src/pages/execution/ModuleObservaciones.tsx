@@ -160,12 +160,11 @@ export const ModuleObservaciones = memo(({
             <ObservationCaptureEditor accountId={accountId} areaName={area.name} draft={current} saving={saving} draftStatus={draft.status}
                 storedPreview={(savedPhotos.find(photo => photo.isMain) ?? savedPhotos[0])?.url}
                 online={online} pendingCount={pendingCount} syncing={syncing} onSync={onSync}
-                onClose={closeEditor} onSave={save} onChange={transform => {
-                    if (!submitting.current) void draft.setValue(previous => previous ? transform({
+                onClose={closeEditor} onSave={save} onChange={transform => submitting.current ? Promise.resolve(false)
+                    : draft.setValue(previous => previous ? transform({
                         ...previous, mutationId: previous.mutationId ?? createLocalId('local-observation'),
                         editRevision: createLocalId('capture-edit'),
-                    }) : null);
-                }} />
+                    }) : null)} />
         </div>;
     }
 

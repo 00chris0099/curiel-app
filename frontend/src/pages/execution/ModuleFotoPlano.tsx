@@ -1,5 +1,6 @@
 import { memo, useRef, useState, type ChangeEvent } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
+import { InspectionCamera } from '../../components/InspectionCamera';
 import type { InspectionExecutionData } from '../../types';
 import type { OfflineSyncItem } from '../../utils/offlineDb';
 import { useFieldDraft } from '../../hooks/useFieldDraft';
@@ -28,6 +29,7 @@ export const ModuleFotoPlano = memo(({
     const draft = useFieldDraft<{ caption: string; file?: File }>(accountId, inspectionId, 'inspection', 'caption-plano');
     const caption = draft.value?.caption ?? '';
     const [isAttaching, setIsAttaching] = useState(false);
+    const [cameraOpen, setCameraOpen] = useState(false);
     const attaching = useRef(false);
     const [deletingId, setDeletingId] = useState<string | null>(null);
     const galleryInputRef = useRef<HTMLInputElement>(null);
@@ -37,13 +39,14 @@ export const ModuleFotoPlano = memo(({
     const mainPhoto = planoPhotos[0] || null;
 
     const attach = async (selected: { caption: string; file: File }, persistFirst = false) => {
-        if (attaching.current) return;
+        if (attaching.current) return false;
         attaching.current = true;
         setIsAttaching(true);
         try {
             const current = persistFirst ? selected : draft.value;
-            if (persistFirst && !await draft.setValue(selected)) return;
+            if (persistFirst && !await draft.setValue(selected)) return false;
             if (await onUploadPhoto('plano', selected.caption, selected.file) && current) await draft.clearIfCurrent(current);
+            return Boolean(current);
         } finally {
             attaching.current = false;
             setIsAttaching(false);
@@ -155,7 +158,7 @@ export const ModuleFotoPlano = memo(({
                         <button
                             type="button"
                             onClick={() => galleryInputRef.current?.click()}
-                            disabled={isUploading || !draft.ready || Boolean(draft.value?.file)}
+                            disabled={cameraOpen || isUploading || !draft.ready || Boolean(draft.value?.file)}
                             className="btn btn-secondary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                         >
                             <CustomIcon name={isUploading ? 'sync' : 'image'} size="xs" tone="mist" spin={isUploading} />
@@ -164,14 +167,19 @@ export const ModuleFotoPlano = memo(({
 
                         <button
                             type="button"
-                            onClick={() => cameraInputRef.current?.click()}
-                            disabled={isUploading || !draft.ready || Boolean(draft.value?.file)}
+                            onClick={() => setCameraOpen(true)}
+                            disabled={cameraOpen || isUploading || !draft.ready || Boolean(draft.value?.file)}
                             className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                         >
                             <CustomIcon name={isUploading ? 'sync' : 'camera'} size="xs" tone="white" spin={isUploading} />
                             Tomar foto
                         </button>
                     </div>
+                    {cameraOpen && <InspectionCamera onPhoto={file => attach({ caption, file }, true)}
+                        onClose={() => setCameraOpen(false)} onFallback={() => {
+                            setCameraOpen(false);
+                            cameraInputRef.current?.click();
+                        }} />}
                 </div>
             )}
         </div>

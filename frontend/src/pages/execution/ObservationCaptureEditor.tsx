@@ -1,5 +1,6 @@
 import { useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
 import { ArrowLeft, Camera, Images, PencilLine, RotateCw, Star, type LucideIcon } from 'lucide-react';
+import { InspectionCamera } from '../../components/InspectionCamera';
 import { useCapturePreview } from '../../hooks/useCapturePreview';
 import type { CapturePriority, ObservationCaptureDraft } from '../../services/observationCapture.service';
 import { photoGalleryAccept, unrotatePhotoPoint } from '../../utils/inspectionPhotoInput';
@@ -24,7 +25,7 @@ type Props = {
     pendingCount: number;
     syncing: boolean;
     onSync: () => void;
-    onChange: (transform: (value: ObservationCaptureDraft) => ObservationCaptureDraft) => void;
+    onChange: (transform: (value: ObservationCaptureDraft) => ObservationCaptureDraft) => Promise<boolean>;
     onSave: (event: FormEvent<HTMLFormElement>) => void;
     onClose: () => void;
 };
@@ -49,19 +50,24 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
     const gallery = useRef<HTMLInputElement>(null);
     const [marking, setMarking] = useState(false);
     const [showSuggestions, setShowSuggestions] = useState(false);
-    const { url: thumbnail, loading } = useCapturePreview(draft.file);
+    const [cameraOpen, setCameraOpen] = useState(false);
+    const { url: thumbnail, loading } = useCapturePreview(draft.file, !draftStatus || draftStatus === 'saved');
     const preview = draft.file ? thumbnail : storedPreview;
     const turns = draft.turns ?? 0;
     const marks = draft.marks ?? [];
     const priority = draft.priority ?? 'informativa';
     const canSave = priority === 'informativa' ? Boolean(draft.file || draft.informativePhoto) : Boolean(draft.observation || draft.description.trim().length >= 2);
 
+    const accept = (file: File) => {
+        if (saving || (draft.file && draft.file !== file && !window.confirm('¿Reemplazar la captura sin guardar? La descripción se conserva.'))) return Promise.resolve(false);
+        setMarking(false);
+        return onChange(value => value.file === file ? value : { ...value, file, turns: 0, marks: [] });
+    };
+
     const pick = (event: ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
         event.target.value = '';
-        if (!file || saving || (draft.file && !window.confirm('¿Reemplazar la captura sin guardar? La descripción se conserva.'))) return;
-        setMarking(false);
-        onChange(value => ({ ...value, file, turns: 0, marks: [] }));
+        if (file) void accept(file);
     };
 
     const addMark = (event: MouseEvent<HTMLButtonElement>) => {
@@ -98,6 +104,10 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                 <legend className="sr-only">Foto, prioridad y descripción</legend>
                 <input ref={camera} type="file" accept="image/*" capture="environment" className="hidden" onChange={pick} />
                 <input ref={gallery} type="file" accept={photoGalleryAccept} className="hidden" onChange={pick} />
+                {cameraOpen && <InspectionCamera onPhoto={accept} onClose={() => setCameraOpen(false)} onFallback={() => {
+                    setCameraOpen(false);
+                    camera.current?.click();
+                }} />}
                 <div className="grid grid-cols-[minmax(0,1fr)_4.55rem] items-start gap-2 sm:grid-cols-[minmax(0,1fr)_6rem] sm:gap-3">
                     <div className="relative grid min-h-64 max-h-[25rem] aspect-[4/5] place-items-center overflow-hidden rounded-xl bg-slate-900 text-white sm:aspect-[4/3]">
                         {preview ? (
@@ -124,8 +134,8 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                             }}>×</button>}
                     </div>
                     <div className="space-y-1.5" aria-label="Herramientas de foto">
-                        <PhotoTool name="Cámara" icon={Camera} onClick={() => camera.current?.click()} disabled={Boolean(draft.informativePhoto)} />
-                        <PhotoTool name="Galería" icon={Images} onClick={() => gallery.current?.click()} disabled={Boolean(draft.informativePhoto)} />
+                        <PhotoTool name="Cámara" icon={Camera} onClick={() => setCameraOpen(true)} disabled={cameraOpen || Boolean(draft.informativePhoto)} />
+                        <PhotoTool name="Galería" icon={Images} onClick={() => gallery.current?.click()} disabled={cameraOpen || Boolean(draft.informativePhoto)} />
                         <PhotoTool name="Marcar" icon={PencilLine} onClick={() => setMarking(value => !value)} disabled={!draft.file || !thumbnail} active={marking} />
                         <PhotoTool name="Girar" icon={RotateCw} onClick={() => onChange(value => ({ ...value, turns: ((value.turns ?? 0) + 1) % 4 }))} disabled={!draft.file} />
                         <PhotoTool name="Principal" icon={Star} onClick={() => onChange(value => ({ ...value, isMain: !value.isMain }))} disabled={!draft.file && !draft.informativePhoto} active={Boolean(draft.isMain)} />
@@ -178,7 +188,7 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                 {!canSave && <p className="mb-1.5 text-center text-xs text-slate-600 dark:text-slate-300">
                     {priority === 'informativa' ? 'Adjunta una foto para grabar la evidencia informativa.' : 'Escribe una descripción para grabar el hallazgo.'}
                 </p>}
-                <button type="submit" disabled={saving || !canSave}
+                <button type="submit" disabled={cameraOpen || saving || !canSave}
                     className="min-h-12 w-full rounded-xl bg-[#0960da] px-3 py-2 text-base font-bold text-white hover:bg-blue-800 focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:opacity-55">
                     {saving ? 'Guardando en este equipo…' : 'Grabar'}
                 </button>
