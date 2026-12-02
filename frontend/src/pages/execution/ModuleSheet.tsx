@@ -1,4 +1,4 @@
-import { memo, useEffect, useCallback, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 import { CustomIcon, type CustomIconName } from '../../components/CustomIcon';
 
 type ModuleSheetProps = {
@@ -17,14 +17,14 @@ export const ModuleSheet = memo(({
     children,
 }: ModuleSheetProps) => {
     const closeButton = useRef<HTMLButtonElement>(null);
-    const handleKeyDown = useCallback((e: KeyboardEvent) => {
-        if (e.key === 'Escape') onClose();
-    }, [onClose]);
+    const close = useRef(onClose);
+    useEffect(() => { close.current = onClose; }, [onClose]);
 
     useEffect(() => {
         if (!isOpen) return;
         const previousFocus = document.activeElement;
         const previousOverflow = document.body.style.overflow;
+        const handleKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') close.current(); };
         document.addEventListener('keydown', handleKeyDown);
         document.body.style.overflow = 'hidden';
         closeButton.current?.focus({ preventScroll: true });
@@ -33,7 +33,7 @@ export const ModuleSheet = memo(({
             document.body.style.overflow = previousOverflow;
             if (previousFocus instanceof HTMLElement && previousFocus.isConnected) previousFocus.focus({ preventScroll: true });
         };
-    }, [isOpen, handleKeyDown]);
+    }, [isOpen]);
 
     if (!isOpen) return null;
 

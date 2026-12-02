@@ -7,7 +7,9 @@ export default defineConfig({
   plugins: [
     react(),
     VitePWA({
-      registerType: 'autoUpdate',
+      // Let open visits finish with the assets they were loaded with. The next launch takes the installed update.
+      registerType: 'prompt',
+      injectRegister: 'script',
       includeAssets: ['favicon.ico', 'icon-192.svg', 'icon-512.svg'],
       manifest: {
         name: 'CURIEL - Sistema de Inspecciones Tecnicas',

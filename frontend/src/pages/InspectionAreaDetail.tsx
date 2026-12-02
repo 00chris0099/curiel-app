@@ -13,6 +13,7 @@ import { useCapturePreview } from '../hooks/useCapturePreview';
 import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
 import { getManualOnline } from '../hooks/useOnlineStatus';
 import { areaFields, fieldsChanged, observationFields, photoFields } from '../utils/offlineEdits';
+import { isWallArea } from '../utils/wallMeasurements';
 import { loadFieldExecution } from '../services/fieldExecution.service';
 import { saveFieldCapture } from '../services/fieldCapture.service';
 import { downloadPhotoCopy } from '../utils/unsavedPhotos';
@@ -248,6 +249,8 @@ export const InspectionAreaDetail = () => {
         if (!id || !areaId || !draft || !canEditExecutionContent || isSaving) return;
         const data = fieldsChanged(draft.base, {
             name: draft.values.name.trim().toUpperCase(), category: draft.values.category.trim(),
+            ...(isWallArea(draft.values.name) && (Number(draft.values.lengthM) !== draft.base.lengthM || Number(draft.values.widthM) !== draft.base.widthM)
+                ? { measurementMode: 'manual' as const } : {}),
             lengthM: draft.values.lengthM ? Number(draft.values.lengthM) : null,
             widthM: draft.values.widthM ? Number(draft.values.widthM) : null,
             ceilingHeightM: draft.values.ceilingHeightM ? Number(draft.values.ceilingHeightM) : null,

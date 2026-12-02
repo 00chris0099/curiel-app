@@ -8,8 +8,10 @@ import ConnectionStatus from '../components/ConnectionStatus';
 import OfflineConflictControl from '../components/OfflineConflictControl';
 import { ReportPreparationStatus } from '../components/inspections/ReportPreparationStatus';
 import { useOfflineSync } from '../hooks/useOfflineSync';
+import { useInspectionSteps } from '../hooks/useInspectionSteps';
 import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
 import { fieldsChanged, photoFields } from '../utils/offlineEdits';
+import { isWallArea, wallRemainder } from '../utils/wallMeasurements';
 import { getManualOnline } from '../hooks/useOnlineStatus';
 import inspectionService from '../services/inspection.service';
 import { loadFieldExecution } from '../services/fieldExecution.service';
@@ -90,7 +92,8 @@ export const InspectionExecution = () => {
     const [isLoading, setIsLoading] = useState(true);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [busyAction, setBusyAction] = useState<string | null>(null);
-    const [activeModule, setActiveModule] = useState<string | null>(null);
+    const steps = useInspectionSteps();
+    const { module: activeModule, setModule: setActiveModule } = steps;
     const [completionBlockers, setCompletionBlockers] = useState<CompletionBlocker[]>([]);
     const checkingCompletion = useRef(false);
     const completionPanel = useRef<HTMLElement>(null);
@@ -205,10 +208,11 @@ export const InspectionExecution = () => {
     const photos = sourcePhotos.map(photo => ({ ...photo, url: photoSource(photo) || '' }));
     const summary = execution?.summary ?? null;
     const inspection = execution?.inspection || null;
+    const totalSquareMeters = Number(parseDepartmentInspectionNotes(inspection?.notes).metadata?.squareMeters) || null;
     const canApproveReport = canApproveInspectionReport(user || null);
     const pendingCompletion = queueItems.find(isCompletionItem);
     const canEditExecutionContent = draftScope === restoredDraftScope && !pendingCompletion && canManageExecutionContent(inspection, user || null);
-    const canCompleteExecution = canSendExecutionToReview(inspection, user || null);
+    const canCompleteExecution = draftScope === restoredDraftScope && canSendExecutionToReview(inspection, user || null);
 
     const summaryForm = summaryDraft ?? (summary ? {
         generalConclusion: summary.generalConclusion || '',
@@ -288,6 +292,7 @@ export const InspectionExecution = () => {
                 category: form.category.trim() || 'interior',
                 lengthM: form.lengthM ? Number(form.lengthM) : null,
                 widthM: form.widthM ? Number(form.widthM) : null,
+                measurementMode: form.measurementMode || undefined,
                 ceilingHeightM: form.ceilingHeightM ? Number(form.ceilingHeightM) : null,
                 status: form.status,
                 notes: form.notes.trim() || undefined,
@@ -309,7 +314,9 @@ export const InspectionExecution = () => {
         return withBusyAction(`update-area-${areaId}`, async () => {
             const data = fieldsChanged(base, {
                 name: form.name.trim().toUpperCase(), category: form.category.trim() || 'interior',
-                ...(form.lengthM !== initialM2 ? { lengthM: form.lengthM ? Number(form.lengthM) : null, widthM: form.lengthM ? 1 : null } : {}),
+                ...(isWallArea(form.name) && form.measurementMode ? { measurementMode: form.measurementMode } : {}),
+                ...(form.measurementMode !== 'automatico' && (form.lengthM !== initialM2 || form.measurementMode === 'manual')
+                    ? { lengthM: form.lengthM ? Number(form.lengthM) : null, widthM: form.lengthM ? 1 : null } : {}),
                 status: form.status, notes: form.notes.trim() || null,
             });
             if (data) await queueMutation({ inspectionId: id, entityType: 'area', action: 'update', targetId: areaId, data });
@@ -317,6 +324,10 @@ export const InspectionExecution = () => {
     };
 
     const handleDeleteArea = async (area: InspectionArea) => {
+        if (observations.some(item => item.areaId === area.id) || sourcePhotos.some(photo => photo.areaId === area.id)) {
+            toast.error('El área tiene fotos u observaciones. Revisa o mueve su contenido antes de eliminarla.');
+            return;
+        }
         if (!id) return;
         if (!await confirmDelete('el área')) return;
 
@@ -448,7 +459,8 @@ export const InspectionExecution = () => {
                 if (id && area && draft.field !== 'area-capture' && ['photo-caption', 'area', 'observation'].includes(draft.field)) {
                     const focus = draft.field === 'photo-caption' ? '#fotos-del-area' : draft.field === 'observation' ? '#observaciones-del-area' : '';
                     navigate(`/inspections/${id}/execute/areas/${area.id}${focus}`);
-                } else setActiveModule(module);
+                } else if (draft.field === 'area-capture') steps.openObservationDraft(draft.subject);
+                else setActiveModule(module);
             },
         };
     };
@@ -457,6 +469,13 @@ export const InspectionExecution = () => {
         if (!id) return false;
         const drafts = await getInspectionDraftIssues(accountId, id);
         const blockers = drafts.map(recoveryFor);
+        const walls = areas.find(area => isWallArea(area.name));
+        const remainder = wallRemainder(totalSquareMeters, areas);
+        if (!walls || walls.calculatedAreaM2 == null || (walls.measurementMode !== 'manual' && remainder !== null && remainder < 0)) {
+            blockers.push({ key: 'walls', title: 'Revisa Muros y vanos',
+                hint: remainder !== null && remainder < 0 ? 'Los ambientes superan el total del inmueble. Corrige las medidas o registra una medida manual.' : 'Registra la medida o usa el cálculo automático en Áreas.',
+                action: 'Abrir Áreas', open: () => setActiveModule('areas') });
+        }
         if (hasUnsavedPhotos(accountId, id)) blockers.unshift({
             key: 'recovery', title: 'Captura todavía sin guardar',
             hint: 'Si sigue procesándose, espera unos segundos. Si hubo un error, reintenta desde el aviso de recuperación o conserva el original.',
@@ -733,11 +752,7 @@ export const InspectionExecution = () => {
                     <ModuleAreas
                         accountId={accountId} inspectionId={id}
                         areas={areas}
-                        totalSquareMeters={(() => {
-                            if (!inspection?.notes) return null;
-                            const { metadata } = parseDepartmentInspectionNotes(inspection.notes);
-                            return metadata?.squareMeters ? Number(metadata.squareMeters) : null;
-                        })()}
+                        totalSquareMeters={totalSquareMeters}
                         busyAction={busyAction}
                         canEdit={canEditExecutionContent}
                         getEntitySyncState={getEntitySyncState}
@@ -763,6 +778,7 @@ export const InspectionExecution = () => {
                         observations={observations}
                         photos={photos}
                         canEdit={canEditExecutionContent}
+                        steps={steps.observations}
                         online={isOnline} pendingCount={pendingCount} syncing={isSyncing}
                         onSync={() => void syncNow()}
                         onSaved={() => void loadExecution(false, true)}

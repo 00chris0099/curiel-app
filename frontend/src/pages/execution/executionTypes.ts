@@ -2,6 +2,7 @@ import type {
     ExecutionAreaStatus,
     ExecutionPhotoType,
     ExecutionReportStatus,
+    InspectionArea,
     ObservationResolutionStatus,
     ObservationSeverity,
     ObservationType,
@@ -12,6 +13,7 @@ export type AreaFormState = {
     category: string;
     lengthM: string;
     widthM: string;
+    measurementMode?: InspectionArea['measurementMode'];
     ceilingHeightM: string;
     status: ExecutionAreaStatus;
     notes: string;

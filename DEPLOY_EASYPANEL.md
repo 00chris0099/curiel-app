@@ -13,6 +13,7 @@
 - Una sola base PostgreSQL. Para Supabase, usa conexión directa o pooler en modo sesión (no transacción para migraciones) y el certificado CA si lo requiere tu proveedor. En una red privada controlada sin TLS debes autorizarlo explícitamente con `DATABASE_SSL=false` y `DATABASE_ALLOW_PRIVATE_PLAINTEXT=true`; no lo uses por Internet.
 - Usa una sola réplica para la cola de exportaciones en memoria y el volumen. Monta `/app/storage/reports` privado y escribible por el usuario `node`; respáldalo por separado. Los exportables temporales se depuran; los informes aprobados en el subdirectorio `final/` no se depuran.
 - Conserva también `photo-originals/` dentro de ese volumen: son originales privados de capturas editadas, de hasta 16 MiB. La galería y el PDF usan la versión visible; los originales solo se descargan desde la inspección con permisos. La limpieza de exportaciones no debe tocar esta carpeta. Aplica la migración y despliega la API antes del frontend para admitir la carga de ambas versiones.
+- Aplica la migración de medición antes de publicar la web: «Muros y vanos» conserva la medida guardada en modo manual. En modo automático un total incompatible no reemplaza la última medida por cero. La migración no inventa ni restaura valores anteriores que no se conservaron en la base.
 - El proxy debe limitar el acceso directo al puerto interno de la API y truncar/omitir el parámetro `token` en accesos a `/api/v1/public/final-report`. Ese parámetro autoriza la descarga hasta vencer. No publiques el volumen como contenido estático.
 
 Variables del servicio (consulta también `backend_legacy/.env.example`):
@@ -85,6 +86,8 @@ Programa `npm run backup` desde el backend o un servicio dedicado con `pg_dump` 
 En `backend_legacy/`, sobre una base PostgreSQL **vacía, local y desechable** cuyo nombre termine en `_test`, ejecuta primero las migraciones. Configura `NODE_ENV=test`, `DATABASE_URL` y un `JWT_SECRET` exclusivo de prueba. Para el buzón SMTP local usa un certificado de prueba con SAN `localhost` y `127.0.0.1`: asigna sus rutas a `CURIEL_TEST_TLS_CERT` y `CURIEL_TEST_TLS_KEY`, y haz que Node confíe en el certificado local mediante `NODE_EXTRA_CA_CERTS`. Ejecuta `npm run test:report-acceptance`. Puedes pasar una carpeta de salida con `npm run test:report-acceptance -- RUTA` para conservar el PDF y Word ficticios.
 
 La prueba confirma que el PDF se prepara sin abrir la vista previa, incluso al retomar un trabajo interrumpido. Verifica la foto principal, la galería de siete fotos (6+1), la descripción larga y la versión de PDF y Word antes y después de aprobar. También genera una copia DEPAINSPECT sin alterar el informe o enlace original y prueba la reconstrucción de una inspección sin versión aprobada guardada. El buzón local recibe un único mensaje después de la aprobación; el enlace alterado o vencido se rechaza. Usa imágenes sintéticas y no conecta con Cloudinary ni con un SMTP externo.
+
+Para recorrer también la aplicación web de campo, compila `frontend/` y agrega `CURIEL_QA_BROWSER=1` al ejecutar esa misma prueba. Chrome abre la app compilada en un puerto local, simula la desconexión, verifica Atrás, recarga, edición al tocar la tarjeta y subida por la API. Usa una imagen de prueba y almacenamiento simulado en vez de Cloudinary, no sustituye la prueba de cámara física.
 
 ### Criterio de salida de preproducción
 

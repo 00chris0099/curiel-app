@@ -1,6 +1,10 @@
 import { openDB, type DBSchema } from 'idb'
 import { publishOfflineChange } from './offlineEvents'
 import { hasUnsavedPhotos, PhotoInputError } from './unsavedPhotos'
+import { parseDepartmentInspectionNotes } from './inspectionMetadata'
+import { isWallArea, wallRemainder } from './wallMeasurements'
+import { createBoundedBitmap } from './inspectionPhotoInput'
+import { captureDraftHasChanges } from './captureDraftChanges'
 import type {
   Inspection,
   InspectionExecutionData,
@@ -66,6 +70,7 @@ export type OfflineSyncItem = {
 type LocalIdMapping = {
   localId: string
   serverId: string
+  serverUpdatedAt?: string
   updatedAt: string
 }
 
@@ -152,6 +157,12 @@ function dbForAccount(accountId: string) {
 
 const openAccountDatabase = (accountId: string) => openDB<OfflineDbSchema>(
   `curiel-offline-account-${encodeURIComponent(accountId)}`, DB_VERSION, {
+  blocking(_version, _next, event) {
+    // A tab from an older release must not hold a new tab's IndexedDB upgrade open.
+    (event.target as IDBDatabase | null)?.close()
+    databases.delete(accountId)
+  },
+  terminated() { databases.delete(accountId) },
   upgrade(db, oldVersion, _newVersion, transaction) {
     if (oldVersion < 1) {
       if (!db.objectStoreNames.contains('executionDrafts')) {
@@ -257,7 +268,7 @@ async function writePhotoPreviews(accountId: string, entries: PreviewEntry[]) {
 async function localPhotoPreview(file: Blob): Promise<Blob | null> {
   if (file.size <= photoPreviewBytes) return file
   if (typeof createImageBitmap !== 'function' || typeof document === 'undefined') return null
-  const image = await createImageBitmap(file)
+  const image = await createBoundedBitmap(file, 960, 640, 'low')
   try {
     const canvas = document.createElement('canvas')
     const scale = Math.min(1, 960 / Math.max(image.width, image.height))
@@ -482,18 +493,19 @@ export async function getInspectionDraftIssues(accountId: string, inspectionId: 
     if (!value || typeof value !== 'object') continue
     const draft = value as {
       file?: Blob; caption?: string; description?: string; targetId?: string | null; areaId?: string;
-      observation?: { id?: string }; priority?: string;
+      observation?: { id?: string; description?: string; severity?: string }; priority?: string;
+      informativePhoto?: { id: string; caption?: string | null; isMain?: boolean }; isMain?: boolean;
       values?: { title?: string; description?: string; recommendation?: string; metricValue?: string };
       form?: { name?: string };
     }
     if (field === 'area' || field === 'edit-area' || (field === 'new-area' && draft.form?.name?.trim())) add('medidas o datos de ambientes')
     if (field === 'observation' && (draft.targetId || draft.values?.title?.trim() || draft.values?.description?.trim()
       || draft.values?.recommendation?.trim() || draft.values?.metricValue?.trim())) add('observaciones')
-    if (field === 'area-capture') {
+    if (field === 'area-capture' && captureDraftHasChanges(draft)) {
       if (draft.file) add('fotos pendientes de adjuntar', true, draft.areaId)
       else if (draft.observation?.id || (draft.description?.trim() && draft.priority && draft.priority !== 'informativa')) {
         add('observaciones', false, draft.areaId)
-      } else if (draft.description?.trim()) add('notas de fotos', false, draft.areaId)
+      } else if (draft.description?.trim() || draft.informativePhoto) add('notas de fotos', false, draft.areaId)
     }
     if (field === 'photo-caption' || field.startsWith('caption-')) {
       if (draft.file) add('fotos pendientes de adjuntar', true)
@@ -677,16 +689,12 @@ export const getPendingQueueCount = async (accountId: string, inspectionId?: str
 }
 
 export const acknowledgeSyncItem = async (accountId: string, item: OfflineSyncItem, receipt: SyncReceipt = {}) => {
-  if (receipt.photo && item.entityType === 'photo' && item.action === 'create' && item.file) {
-    // The server already acknowledged the original. Keep a bounded local copy for future offline visits.
-    const blob = await localPhotoPreview(item.file).catch(() => null)
-    if (blob) await writePhotoPreviews(accountId, [{ key: photoPreviewKey(receipt.photo), blob, savedAt: Date.now() }]).catch(() => undefined)
-  }
   const db = await dbForAccount(accountId)
   const tx = db.transaction(['syncQueue', 'localIdMappings', 'cached_execution_data'], 'readwrite')
   const serverId = receipt.area?.id || receipt.observation?.id || receipt.photo?.id
   if (serverId && 'clientId' in item) {
-    await tx.objectStore('localIdMappings').put({ localId: item.clientId, serverId, updatedAt: new Date().toISOString() })
+    const serverUpdatedAt = (receipt.area || receipt.observation || receipt.photo)?.updatedAt
+    await tx.objectStore('localIdMappings').put({ localId: item.clientId, serverId, serverUpdatedAt, updatedAt: new Date().toISOString() })
   }
   const cache = tx.objectStore('cached_execution_data')
   const snapshot = await cache.get(item.inspectionId)
@@ -722,6 +730,11 @@ export const acknowledgeSyncItem = async (accountId: string, item: OfflineSyncIt
   }
   await tx.objectStore('syncQueue').delete(item.id)
   await tx.done
+  if (receipt.photo && item.entityType === 'photo' && item.action === 'create' && item.file) {
+    // The receipt is durable before the optional thumbnail allocates any image memory.
+    const blob = await localPhotoPreview(item.file).catch(() => null)
+    if (blob) await writePhotoPreviews(accountId, [{ key: photoPreviewKey(receipt.photo), blob, savedAt: Date.now() }]).catch(() => undefined)
+  }
   publishOfflineChange({ accountId, inspectionId: item.inspectionId, kind: 'confirmed' })
 }
 
@@ -729,6 +742,11 @@ export const getServerIdForLocalId = async (accountId: string, localId: string) 
   const db = await dbForAccount(accountId)
   const mapping = await db.get('localIdMappings', localId)
   return mapping?.serverId || null
+}
+
+export const getServerRevisionForLocalId = async (accountId: string, localId: string) => {
+  const db = await dbForAccount(accountId)
+  return (await db.get('localIdMappings', localId))?.serverUpdatedAt
 }
 
 // Merge execution data with pending queue items
@@ -766,7 +784,8 @@ export const mergeExecutionWithQueue = (base: InspectionExecutionData, queueItem
             category: item.data.category,
             lengthM: item.data.lengthM ?? null,
             widthM: item.data.widthM ?? null,
-            calculatedAreaM2: item.data.lengthM && item.data.widthM ? Number((item.data.lengthM * item.data.widthM).toFixed(2)) : null,
+            calculatedAreaM2: item.data.lengthM != null && item.data.widthM != null ? Number((item.data.lengthM * item.data.widthM).toFixed(2)) : null,
+            measurementMode: item.data.measurementMode ?? null,
             ceilingHeightM: item.data.ceilingHeightM ?? null,
             notes: item.data.notes || null,
             status: item.data.status || 'pendiente',
@@ -778,15 +797,15 @@ export const mergeExecutionWithQueue = (base: InspectionExecutionData, queueItem
         }
 
         if (item.action === 'update') {
-          result.areas = result.areas.map((area) => area.id === item.targetId ? {
-            ...area,
-            ...item.data,
-            calculatedAreaM2: item.data.lengthM !== undefined || item.data.widthM !== undefined
-              ? ((item.data.lengthM ?? area.lengthM) && (item.data.widthM ?? area.widthM)
-                ? Number((((item.data.lengthM ?? area.lengthM) || 0) * (((item.data.widthM ?? area.widthM) || 0))).toFixed(2))
-                : null)
-              : area.calculatedAreaM2,
-          } : area)
+          result.areas = result.areas.map(area => {
+            if (area.id !== item.targetId) return area
+            const lengthM = item.data.lengthM === undefined ? area.lengthM : item.data.lengthM
+            const widthM = item.data.widthM === undefined ? area.widthM : item.data.widthM
+            return { ...area, ...item.data, lengthM, widthM,
+              calculatedAreaM2: item.data.lengthM !== undefined || item.data.widthM !== undefined
+                ? lengthM != null && widthM != null ? Number((lengthM * widthM).toFixed(2)) : null
+                : area.calculatedAreaM2 }
+          })
         }
 
         if (item.action === 'delete' && item.syncStatus !== 'failed') {
@@ -889,6 +908,15 @@ export const mergeExecutionWithQueue = (base: InspectionExecutionData, queueItem
         }
         break
       }
+    }
+  }
+
+  if (result.inspection && !['finalizada', 'cancelada'].includes(result.inspection.status)) {
+    const total = Number(parseDepartmentInspectionNotes(result.inspection.notes).metadata?.squareMeters) || null
+    const difference = wallRemainder(total, result.areas)
+    const walls = result.areas.find(area => isWallArea(area.name))
+    if (walls && walls.measurementMode !== 'manual' && difference !== null && difference >= 0) {
+      result.areas = result.areas.map(area => area.id === walls.id ? { ...area, calculatedAreaM2: difference } : area)
     }
   }
 

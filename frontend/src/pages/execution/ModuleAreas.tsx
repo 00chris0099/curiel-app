@@ -4,6 +4,7 @@ import { type AreaFormState, emptyAreaForm } from './executionTypes';
 import type { InspectionArea, UpdateInspectionAreaDto } from '../../types';
 import { useFieldDraft } from '../../hooks/useFieldDraft';
 import { areaFields } from '../../utils/offlineEdits';
+import { isWallArea, wallRemainder } from '../../utils/wallMeasurements';
 import { createLocalId } from '../../utils/offlineDb';
 import type { OfflineSyncItem } from '../../utils/offlineDb';
 
@@ -46,16 +47,23 @@ export const ModuleAreas = memo(({
     const setEditForm = (patch: (form: AreaFormState) => AreaFormState) =>
         void editDraft.setValue(previous => previous ? { ...previous, form: patch(previous.form) } : null);
 
-    const otherAreasSum = useMemo(() => {
-        return areas
-            .filter((a) => String(a.name || '').trim().toUpperCase() !== 'MUROS Y VANOS')
-            .reduce((sum, area) => sum + Number(area?.calculatedAreaM2 || 0), 0);
-    }, [areas]);
-
-    const autoMurosM2 = useMemo(() => {
-        if (!totalSquareMeters || totalSquareMeters <= 0) return null;
-        return Math.max(0, Number((totalSquareMeters - otherAreasSum).toFixed(2)));
-    }, [totalSquareMeters, otherAreasSum]);
+    const autoMurosM2 = wallRemainder(totalSquareMeters, areas);
+    const modeFor = (value: AreaFormState, adding = false) => value.measurementMode ?? (autoMurosM2 === null || (adding && value.lengthM) ? 'manual' : 'automatico');
+    const areaInput = (value: AreaFormState, change: typeof setForm, adding = false) => <>
+        {isWallArea(value.name) && <label className="block text-sm">
+            Medición de Muros y vanos
+            <select aria-label="Medición de Muros y vanos" className="input mt-1" value={modeFor(value, adding)}
+                onChange={event => change(previous => ({ ...previous, measurementMode: event.target.value === 'manual' ? 'manual' : 'automatico' }))}>
+                <option value="automatico">Automática (diferencia)</option>
+                <option value="manual">Manual (conservar mi medida)</option>
+            </select>
+        </label>}
+        {isWallArea(value.name) && modeFor(value, adding) === 'automatico'
+            ? <p className="text-sm text-slate-700 dark:text-slate-300">{autoMurosM2 === null ? 'Registra el área total del inmueble o cambia a modo manual.'
+                : autoMurosM2 < 0 ? 'Los ambientes superan el área total. No se reemplazará la medida guardada.' : `Diferencia calculada: ${autoMurosM2.toFixed(2)} m²`}</p>
+            : <input aria-label="Metros cuadrados" className="input" type="number" min="0" step="0.01" required={isWallArea(value.name)}
+                placeholder="Metros cuadrados (m²)" value={value.lengthM} onChange={event => change(previous => ({ ...previous, lengthM: event.target.value, widthM: '1' }))} />}
+    </>;
 
     const totalM2 = useMemo(
         () => areas.reduce((sum, area) => sum + Number(area?.calculatedAreaM2 || 0), 0),
@@ -66,11 +74,12 @@ export const ModuleAreas = memo(({
         e.preventDefault();
         const draft = newDraft.value;
         if (!draft || !form.name.trim() || !await newDraft.flush()) return;
-        const isMuros = form.name.trim().toUpperCase() === 'MUROS Y VANOS';
+        const measurementMode = isWallArea(form.name) ? modeFor(form, true) : undefined;
         const finalForm = {
             ...form,
-            lengthM: isMuros && !form.lengthM && autoMurosM2 !== null ? autoMurosM2.toString() : form.lengthM,
-            widthM: isMuros ? '1' : form.widthM,
+            measurementMode,
+            lengthM: measurementMode === 'automatico' ? '' : form.lengthM,
+            widthM: measurementMode === 'automatico' ? '' : form.widthM,
         };
         if (await onCreateArea(finalForm, draft.clientId)) await newDraft.clearIfCurrent(draft);
     };
@@ -83,6 +92,7 @@ export const ModuleAreas = memo(({
             category: area.category,
             lengthM: initialM2,
             widthM: '1',
+            measurementMode: area.measurementMode,
             ceilingHeightM: '',
             status: area.status,
             notes: area.notes || '',
@@ -93,7 +103,8 @@ export const ModuleAreas = memo(({
         e.preventDefault();
         const draft = editDraft.value;
         if (!draft || !onUpdateArea || !await editDraft.flush()) return;
-        if (await onUpdateArea(draft.id, draft.form, draft.base, draft.initialM2)) await editDraft.clearIfCurrent(draft);
+        const finalForm = { ...draft.form, measurementMode: isWallArea(draft.form.name) ? modeFor(draft.form) : undefined };
+        if (await onUpdateArea(draft.id, finalForm, draft.base, draft.initialM2)) await editDraft.clearIfCurrent(draft);
     };
 
     const getAreaIcon = (name: string) => {
@@ -145,14 +156,7 @@ export const ModuleAreas = memo(({
                 <form onSubmit={handleSubmit} className="space-y-3 rounded-2xl border border-dashed border-gray-300 p-3 dark:border-gray-600">
                     <div className="grid grid-cols-1 gap-2">
                         <input className="input uppercase" placeholder="Nombre del área" value={form.name} onChange={(e) => setForm((c) => ({ ...c, name: e.target.value.toUpperCase() }))} required />
-                        <input className="input" type="number" min="0" step="0.01" placeholder={form.name.trim().toUpperCase() === 'MUROS Y VANOS' && autoMurosM2 !== null ? `Auto (${autoMurosM2} m²)` : "Metros cuadrados (m²) — opcional"} value={form.lengthM} onChange={(e) => setForm((c) => ({ ...c, lengthM: e.target.value, widthM: '1' }))} />
-                        {form.name.trim().toUpperCase() === 'MUROS Y VANOS' && autoMurosM2 !== null ? (
-                            <p className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
-                                ✨ Autocalculado: {autoMurosM2} m² (Diferencia de {totalSquareMeters} m² total - {otherAreasSum.toFixed(2)} m² en ambientes)
-                            </p>
-                        ) : (
-                            <p className="text-[11px] text-gray-400">Si el área no tiene medida (ej. depósito), déjalo vacío.</p>
-                        )}
+                        {areaInput(form, setForm, true)}
                     </div>
                     <div className="flex gap-2">
                         <button type="submit" className="btn btn-primary text-sm" disabled={busyAction === 'create-area'}>Guardar</button>
@@ -173,17 +177,19 @@ export const ModuleAreas = memo(({
                             {editingId === area.id ? (
                                 <form onSubmit={handleSaveEdit} className="space-y-2 rounded-2xl border border-primary-300 bg-primary-50/50 p-3 dark:border-primary-700 dark:bg-primary-900/10">
                                     <input className="input text-sm uppercase" placeholder="Nombre" value={editForm.name} onChange={(e) => setEditForm((c) => ({ ...c, name: e.target.value.toUpperCase() }))} required />
-                                    <input className="input text-sm" type="number" min="0" step="0.01" placeholder="Metros cuadrados (m²) — opcional" value={editForm.lengthM} onChange={(e) => setEditForm((c) => ({ ...c, lengthM: e.target.value, widthM: '1' }))} />
+                                    {areaInput(editForm, setEditForm)}
                                     <div className="flex gap-2">
                                         <button type="submit" className="btn btn-primary text-sm flex-1">Guardar</button>
                                         <button type="button" className="btn btn-secondary text-sm" onClick={() => { if (window.confirm('¿Descartar la edición del área?')) void editDraft.setValue(null); }}>Cancelar</button>
                                     </div>
                                 </form>
                             ) : (
+                                <div className="flex items-center gap-1 rounded-2xl border border-gray-200 pr-1 dark:border-gray-700">
                                 <button
                                     type="button"
                                     onClick={() => handleEditClick(area)}
-                                    className="flex w-full items-center gap-3 rounded-2xl border border-gray-200 px-3 py-2.5 text-left transition-colors hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800/80"
+                                    disabled={!canEdit}
+                                    className="flex min-w-0 flex-1 items-center gap-3 rounded-xl px-3 py-2.5 text-left hover:bg-gray-50 dark:hover:bg-gray-800/80"
                                 >
                                     <CustomIcon name={getAreaIcon(area.name)} size="xs" tone="mist" />
                                     <div className="min-w-0 flex-1">
@@ -195,20 +201,21 @@ export const ModuleAreas = memo(({
                                         </p>
                                     </div>
                                     <span className="shrink-0 text-sm font-bold text-gray-700 dark:text-gray-200">
-                                        {area.calculatedAreaM2 != null ? `${Number(area.calculatedAreaM2).toFixed(1)} m²` : '—'}
+                                        {area.calculatedAreaM2 != null ? `${Number(area.calculatedAreaM2).toFixed(2)} m²` : '—'}
                                     </span>
+                                </button>
                                     {canEdit && (
                                         <button
                                             type="button"
-                                            onClick={(e) => { e.stopPropagation(); onDeleteArea(area); }}
+                                            onClick={() => onDeleteArea(area)}
                                             disabled={busyAction === `delete-area-${area.id}`}
-                                            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-red-400 transition-colors hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-900/20"
+                                            className="flex size-11 shrink-0 items-center justify-center rounded-lg text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20"
                                             aria-label={`Eliminar area ${area.name}`}
                                         >
                                             <CustomIcon name="trash" size="xs" tone="rose" />
                                         </button>
                                     )}
-                                </button>
+                                </div>
                             )}
                         </div>
                     ))}

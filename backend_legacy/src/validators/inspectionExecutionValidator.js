@@ -3,6 +3,7 @@ const { AppError } = require('../middlewares/errorHandler');
 
 const decimalField = Joi.number().min(0).precision(2);
 const syncKey = Joi.string().trim().min(1).max(64).optional();
+const measurementMode = Joi.string().valid('manual', 'automatico').allow(null);
 
 const areaCreateSchema = Joi.object({
     syncKey,
@@ -10,6 +11,7 @@ const areaCreateSchema = Joi.object({
     category: Joi.string().trim().min(2).default('interior'),
     lengthM: decimalField.optional().allow(null),
     widthM: decimalField.optional().allow(null),
+    measurementMode,
     ceilingHeightM: decimalField.optional().allow(null),
     notes: Joi.string().trim().optional().allow('', null),
     status: Joi.string().valid('pendiente', 'en_revision', 'observado', 'aprobado').default('pendiente'),
@@ -21,6 +23,7 @@ const areaUpdateFields = Joi.object({
     category: Joi.string().trim().min(2).optional(),
     lengthM: decimalField.optional().allow(null),
     widthM: decimalField.optional().allow(null),
+    measurementMode,
     ceilingHeightM: decimalField.optional().allow(null),
     notes: Joi.string().trim().optional().allow('', null),
     status: Joi.string().valid('pendiente', 'en_revision', 'observado', 'aprobado').optional(),

@@ -9,6 +9,7 @@ import {
     acknowledgeSyncItem,
     getPendingQueueItems,
     getServerIdForLocalId,
+    getServerRevisionForLocalId,
     getUnsubmittedFieldDrafts,
     isCompletionItem,
     discardSyncQueueItem,
@@ -97,11 +98,13 @@ async function getConflictReview(accountId: string, item: OfflineSyncItem): Prom
 async function sendItem(accountId: string, item: OfflineSyncItem, assertActive: () => void): Promise<SyncReceipt> {
     const send = <T>(request: () => Promise<T>) => { assertActive(); return request() }
     const id = item.inspectionId
-    const deleteVersion = () => {
-        if (item.action !== 'delete' || !item.expectedUpdatedAt) {
+    const deleteVersion = async () => {
+        const known = item.action === 'delete' && (item.expectedUpdatedAt || (item.targetId?.startsWith('local-')
+            ? await getServerRevisionForLocalId(accountId, item.targetId) : undefined))
+        if (!known) {
             throw new OfflineReviewRequired('No se borró este registro. Compáralo con la versión del servidor para confirmar la eliminación.')
         }
-        return item.expectedUpdatedAt
+        return known
     }
     switch (item.entityType) {
         case 'area': {
@@ -113,7 +116,7 @@ async function sendItem(accountId: string, item: OfflineSyncItem, assertActive: 
                 if (!item.data.expected) throw new OfflineReviewRequired('Este cambio previo a la actualización se guardó sin una versión de referencia. Compáralo antes de enviarlo.')
                 return send(() => inspectionService.updateExecutionArea(id, target, item.data))
             }
-            const expected = deleteVersion()
+            const expected = await deleteVersion()
             const { summary } = await send(() => inspectionService.deleteExecutionArea(id, target, expected))
             return { deletedId: target, summary }
         }
@@ -135,7 +138,7 @@ async function sendItem(accountId: string, item: OfflineSyncItem, assertActive: 
                     ...item.data, areaId, expected: { ...item.data.expected, areaId: expectedAreaId },
                 }))
             }
-            const expected = deleteVersion()
+            const expected = await deleteVersion()
             const { summary } = await send(() => inspectionService.deleteExecutionObservation(id, target, expected))
             return { deletedId: target, summary }
         }
@@ -165,7 +168,7 @@ async function sendItem(accountId: string, item: OfflineSyncItem, assertActive: 
             if (item.action === 'update') {
                 return { photo: await send(() => inspectionService.updateExecutionPhoto(id, target, item.data)) }
             }
-            const expected = deleteVersion()
+            const expected = await deleteVersion()
             await send(() => inspectionService.deletePhoto(target, expected))
             return { deletedId: target }
         }

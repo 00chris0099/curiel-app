@@ -93,13 +93,14 @@ async function captureMail() {
 
 async function fixtureUser(prisma, config, role, runId) {
     const login = `qa-${role}-${runId}@example.com`;
+    const password = `Qa-${randomUUID()}!`;
     const user = await prisma.auth.user.create({
         data: { email: login, fullName: role === 'admin' ? 'Revisor de prueba' : 'Inspector de prueba',
-            passwordHash: await bcrypt.hash(randomUUID(), 8), isActive: true },
+            passwordHash: await bcrypt.hash(password, 8), isActive: true },
     });
     const assigned = await prisma.auth.role.upsert({ where: { name: role }, update: {}, create: { name: role } });
     await prisma.auth.userRole.create({ data: { roleId: assigned.id, userId: user.id } });
-    return { id: user.id, auth: 'Bearer ' + jwt.sign({ userId: user.id }, config.jwt.secret, { expiresIn: '15m' }) };
+    return { id: user.id, login, password, auth: 'Bearer ' + jwt.sign({ userId: user.id }, config.jwt.secret, { expiresIn: '15m' }) };
 }
 
 async function fixturePhoto(background) {
@@ -190,6 +191,13 @@ async function run() {
         await db.connectAll();
         assert.equal(await prisma.inspecciones.finalInspectionReport.count(), 0, 'Usa una base de pruebas nueva y vacía de informes.');
         const config = require('../src/config');
+        const qaBrowser = process.env.CURIEL_QA_BROWSER === '1' && require('./acceptance-inspector-browser');
+        if (qaBrowser) {
+            // Local transport only; exercise the production multipart/DB path without using a cloud account.
+            require('../src/utils/cloudinary').uploadToCloudinary = async (_file, { public_id }) => ({
+                public_id, secure_url: await fixturePhoto('#668194'),
+            });
+        }
         const app = require('../src/app');
         httpsServer.on('request', app);
         const reportService = require('../src/services/inspectionReportService');
@@ -207,6 +215,7 @@ async function run() {
             projectName: 'Edificio ficticio de aceptación', clientName: 'Cliente ficticio', clientEmail: recipient,
             address: 'Av. de prueba 120', inspectionType: 'general', scheduledDate: new Date(Date.now() + 86400000).toISOString(),
             inspectorId: inspector.id,
+            notes: '[department-inspection-meta]\n{"squareMeters":50}\n[/department-inspection-meta]',
         }).expect(201);
         inspectionId = created.body.data.id;
         const visit = `${base}/${inspectionId}`;
@@ -214,8 +223,17 @@ async function run() {
         const area = await request(app).post(visit + '/execution/areas').set('Authorization', inspector.auth)
             .send({ name: 'Centro de lavado', lengthM: 3, widthM: 2 }).expect(201);
         const areaId = area.body.data.area.id;
-        await request(app).post(visit + '/execution/areas').set('Authorization', inspector.auth)
-            .send({ name: 'Muros y vanos', lengthM: 2, widthM: 1 }).expect(201);
+        const areasUrl = visit + '/execution/areas';
+        const wall = (await request(app).post(areasUrl).set('Authorization', inspector.auth)
+            .send({ name: 'Muros y vanos', measurementMode: 'automatico' }).expect(201)).body.data.area;
+        assert.equal(wall.calculatedAreaM2, 44);
+        const invalidArea = (await request(app).post(areasUrl).set('Authorization', inspector.auth)
+            .send({ name: 'Área de validación temporal', lengthM: 60, widthM: 1 }).expect(201)).body.data.area;
+        const previousWall = await prisma.inspecciones.inspectionArea.findUnique({ where: { id: wall.id } });
+        assert.equal(Number(previousWall.calculatedAreaM2), 44, 'Un total incompatible no sustituye la última medida por cero');
+        await request(app).delete(`${areasUrl}/${invalidArea.id}`).query({ expectedUpdatedAt: invalidArea.updatedAt }).set('Authorization', inspector.auth).expect(200);
+        await request(app).put(`${areasUrl}/${wall.id}`).set('Authorization', inspector.auth)
+            .send({ lengthM: 2, widthM: 1, measurementMode: 'manual', expected: { measurementMode: 'automatico' } }).expect(200);
         // Insertamos imágenes diminutas en la base temporal sin usar Cloudinary.
         const addPhoto = async (type, color, fields = {}) => prisma.media.photo.create({
             data: { inspectionId, uploadedById: inspector.id, type, url: await fixturePhoto(color), ...fields },
@@ -224,7 +242,7 @@ async function run() {
         await addPhoto('plano', '#c8af84');
         await addPhoto('area', '#9992a3', { areaId, caption: 'Vista general informativa.' });
         const longCaption = `${'Registrar el detalle técnico y verificar todo el perímetro antes de sellar. '.repeat(7)}FIN DEL TEXTO DE PRUEBA.`;
-        for (let index = 1; index <= 7; index++) {
+        for (let index = 1; index <= (qaBrowser ? 6 : 7); index++) {
             const severities = ['leve', 'alta', 'media', 'critica', 'leve', 'media', 'leve'];
             const observation = await request(app).post(visit + '/execution/observations').set('Authorization', inspector.auth)
                 .send({ areaId, title: `Hallazgo ficticio ${index}`, description: index === 3 ? longCaption : 'Verificar el acabado.', type: 'acabados', severity: severities[index - 1] }).expect(201);
@@ -232,6 +250,10 @@ async function run() {
                 areaId, observationId: observation.body.data.observation.id, isMain: index === 2,
             });
         }
+        if (qaBrowser) await qaBrowser.testInspectorBrowser({ api: app, inspector, inspectionId, prisma, storage,
+            executablePath: reportService._resolveExecutablePath() });
+        const walls = await prisma.inspecciones.inspectionArea.findFirst({ where: { inspectionId, name: 'MUROS Y VANOS' } });
+        assert.equal(Number(walls.calculatedAreaM2), 2, 'No recalcular la medida manual al editar fotos u otras áreas');
         const completionId = randomUUID();
         const closeInspection = () => request(app).post(visit + '/execution/complete').set('Authorization', inspector.auth)
             .send({ completionId, generalConclusion: 'Conclusión de aceptación.' }).expect(200);

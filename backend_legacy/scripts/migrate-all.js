@@ -24,6 +24,7 @@ const additive = [
     'prisma/migrations/20261201_observation_originals/migration.sql',
     'prisma/migrations/20261201_report_preparation/migration.sql',
     'prisma/migrations/20261201_report_reissues/migration.sql',
+    'prisma/migrations/20261202_wall_measurement_mode/migration.sql',
 ];
 
 async function verifyColumns(client) {

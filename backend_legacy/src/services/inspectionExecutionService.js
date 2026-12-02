@@ -96,6 +96,10 @@ class InspectionExecutionService {
 
             const syncKey = areaData.syncKey;
             const name = this._normalizeAreaName(areaData.name);
+            const measurementMode = name === 'MUROS Y VANOS' ? areaData.measurementMode : null;
+            if (measurementMode === 'manual' && this._calculateArea(areaData.lengthM, areaData.widthM) == null) {
+                throw new AppError('Ingresa la medida manual de Muros y vanos.', 422, 'WALL_MEASUREMENT_REQUIRED');
+            }
             const existingDefault = syncKey === `default:${name}`
                 ? await tx.inspectionArea.findFirst({ where: { inspectionId, name: { equals: name, mode: 'insensitive' } } })
                 : null;
@@ -106,6 +110,7 @@ class InspectionExecutionService {
                 category: areaData.category,
                 lengthM: this._toNullableDecimal(areaData.lengthM),
                 widthM: this._toNullableDecimal(areaData.widthM),
+                measurementMode,
                 ceilingHeightM: this._toNullableDecimal(areaData.ceilingHeightM),
                 calculatedAreaM2: this._calculateArea(areaData.lengthM, areaData.widthM),
                 notes: this._toNullableText(areaData.notes),
@@ -116,7 +121,7 @@ class InspectionExecutionService {
             const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
 
             return {
-                area: this._serializeArea(area),
+                area: this._serializeArea(await this._getAreaOrThrow(area.id, inspectionId, tx)),
                 summary: this._serializeSummary(summary)
             };
         });
@@ -135,13 +140,27 @@ class InspectionExecutionService {
             if (areaData.notes !== undefined) data.notes = this._toNullableText(areaData.notes);
             if (areaData.status !== undefined) data.status = areaData.status;
             if (areaData.sortOrder !== undefined) data.sortOrder = areaData.sortOrder;
+            if (data.name !== undefined || areaData.measurementMode !== undefined) {
+                const isWalls = (data.name ?? current.name).trim().toUpperCase() === 'MUROS Y VANOS';
+                data.measurementMode = isWalls ? areaData.measurementMode ?? current.measurementMode : null;
+            }
 
-            this._assertExpectedEdit(current, areaData.expected, data, 'El área');
+            const expected = areaData.expected && { ...areaData.expected };
+            if (expected && current.measurementMode !== 'manual' && data.measurementMode === 'manual') {
+                // Automatic dimensions can legitimately change while a manual draft is being edited.
+                delete expected.lengthM;
+                delete expected.widthM;
+            }
+            this._assertExpectedEdit(current, expected, data, 'El área');
             if (data.lengthM !== undefined || data.widthM !== undefined) {
                 data.calculatedAreaM2 = this._calculateArea(
                     data.lengthM !== undefined ? data.lengthM : current.lengthM,
                     data.widthM !== undefined ? data.widthM : current.widthM
                 );
+            }
+            if ((data.measurementMode === undefined ? current.measurementMode : data.measurementMode) === 'manual' &&
+                (data.calculatedAreaM2 !== undefined ? data.calculatedAreaM2 : current.calculatedAreaM2) == null) {
+                throw new AppError('Ingresa la medida manual de Muros y vanos.', 422, 'WALL_MEASUREMENT_REQUIRED');
             }
 
             const area = await tx.inspectionArea.update({
@@ -152,7 +171,7 @@ class InspectionExecutionService {
             const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
 
             return {
-                area: this._serializeArea(area),
+                area: this._serializeArea(await this._getAreaOrThrow(area.id, inspectionId, tx)),
                 summary: this._serializeSummary(summary)
             };
         });
@@ -475,7 +494,9 @@ class InspectionExecutionService {
 
             await this.assertRequiredReportPhotos(inspectionId, tx);
 
-            await this._recalculateMurosYVanosArea(inspectionId, tx);
+            if (await this._recalculateMurosYVanosArea(inspectionId, tx) === 'inconsistent') {
+                throw new AppError('Los ambientes superan el área total del inmueble. Revisa las medidas en Áreas o registra Muros y vanos manualmente.', 422, 'WALL_AREA_INCONSISTENT');
+            }
             const areas = await tx.inspectionArea.findMany({
                 where: { inspectionId },
                 select: { id: true, name: true, calculatedAreaM2: true }
@@ -628,13 +649,14 @@ class InspectionExecutionService {
 
         const areas = await db.inspectionArea.findMany({
             where: { inspectionId },
-            select: { id: true, name: true, calculatedAreaM2: true }
+            select: { id: true, name: true, calculatedAreaM2: true, measurementMode: true }
         });
         const muros = areas.find((area) => area.name.trim().toLowerCase() === 'muros y vanos');
-        if (!muros) return;
+        if (!muros || muros.measurementMode === 'manual') return;
         const otherArea = areas.filter((area) => area.id !== muros.id)
             .reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0);
-        const difference = Math.max(0, this._roundToTwo(squareMeters - otherArea));
+        const difference = this._roundToTwo(squareMeters - otherArea);
+        if (difference < 0) return 'inconsistent';
         if (muros.calculatedAreaM2 !== null && this._toNumber(muros.calculatedAreaM2) === difference) return;
 
         await db.inspectionArea.update({

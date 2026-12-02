@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { AlertTriangle, Info, Trash2, X } from 'lucide-react';
 
 export type ConfirmVariant = 'danger' | 'warning' | 'info';
@@ -26,6 +27,13 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     onConfirm,
     onCancel
 }) => {
+    const cancel = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        if (!isOpen) return;
+        const previous = document.activeElement;
+        cancel.current?.focus();
+        return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true }); };
+    }, [isOpen]);
     if (!isOpen) return null;
 
     const variantStyles = {
@@ -49,8 +57,10 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
     const style = variantStyles[variant] || variantStyles.warning;
     const IconComponent = style.Icon;
 
-    return (
-        <div className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto overflow-x-hidden p-4 sm:p-6">
+    return createPortal(
+        <div role="alertdialog" aria-modal="true" aria-label={title}
+            onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onCancel(); } }}
+            className="fixed inset-0 z-[90] flex items-center justify-center overflow-y-auto overflow-x-hidden p-4 sm:p-6">
             {/* Backdrop */}
             <div
                 className="fixed inset-0 bg-slate-900/60 backdrop-blur-sm transition-opacity animate-in fade-in duration-200"
@@ -84,6 +94,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
 
                 <div className="mt-6 flex flex-col-reverse sm:flex-row sm:justify-end sm:space-x-3 space-y-2 space-y-reverse sm:space-y-0">
                     <button
+                        ref={cancel}
                         type="button"
                         disabled={isLoading}
                         onClick={onCancel}
@@ -108,6 +119,6 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
                     </button>
                 </div>
             </div>
-        </div>
+        </div>, document.body,
     );
 };

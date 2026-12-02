@@ -8,7 +8,7 @@ import { useOfflineSync } from '../hooks/useOfflineSync';
 import inspectionService from '../services/inspection.service';
 import { useAuthStore } from '../store/authStore';
 import type { Inspection, InspectionStatus } from '../types';
-import { canAccessInspectionExecution, canCreateInspection } from '../utils/inspectionPermissions';
+import { canSendExecutionToReview, canCreateInspection } from '../utils/inspectionPermissions';
 import { inspectionStatusIconMap } from '../utils/iconSystem';
 import { getInspectionLocationLabel, getInspectionServiceLabel, getInspectorName } from '../utils/inspectionMetadata';
 import { saveCachedInspections, getCachedInspections } from '../utils/offlineDb';
@@ -97,7 +97,7 @@ export const Inspections = () => {
         };
         void load();
         return () => controller.abort();
-    }, [accountId, effectiveOnline, statusFilter, page, query, user?.role]);
+    }, [accountId, effectiveOnline, statusFilter, page, query, serverConfirmed, user?.role]);
 
     const filteredInspections = isOfflineData ? inspections.filter(inspection => {
         const text = query.toLowerCase();
@@ -139,6 +139,12 @@ export const Inspections = () => {
             </p>}
             {serverConfirmed && <p role="status" className="text-sm">Cambios confirmados por el servidor.</p>}
             {lastSyncError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{lastSyncError}</p>}
+            <nav aria-label="Vistas de inspecciones" className="flex flex-wrap gap-2">
+                <button type="button" className={`btn ${statusFilter === '' ? 'btn-primary' : 'btn-secondary'}`} aria-pressed={statusFilter === ''}
+                    onClick={() => { setStatusFilter(''); setPage(1); }}>Todas</button>
+                <button type="button" className={`btn ${statusFilter === 'finalizada' ? 'btn-primary' : 'btn-secondary'}`} aria-pressed={statusFilter === 'finalizada'}
+                    onClick={() => { setStatusFilter('finalizada'); setPage(1); }}>Finalizadas</button>
+            </nav>
             <div className="card py-3">
                         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                             <div className="flex-1">
@@ -191,7 +197,7 @@ export const Inspections = () => {
                                 <article
                                     key={inspection.id}
                                     className="flex items-center gap-3 rounded-lg border border-gray-200 bg-white px-3 py-3 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:hover:bg-gray-800/80 sm:px-5 sm:py-4 sm:space-y-3 sm:block cursor-pointer"
-                                    onClick={() => navigate(`/inspections/${inspection.id}${canAccessInspectionExecution(inspection, user) ? '/execute' : ''}`)}
+                                    onClick={() => navigate(`/inspections/${inspection.id}${canSendExecutionToReview(inspection, user) ? '/execute' : ''}`)}
                                 >
                                     {/* Mobile: single row */}
                                     <div className="min-w-0 flex-1 sm:hidden">

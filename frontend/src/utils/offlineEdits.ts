@@ -6,6 +6,7 @@ import type {
 export const areaFields = (area: InspectionArea): NonNullable<UpdateInspectionAreaDto['expected']> => ({
     name: area.name, category: area.category, lengthM: area.lengthM ?? null,
     widthM: area.widthM ?? null, ceilingHeightM: area.ceilingHeightM ?? null,
+    measurementMode: area.measurementMode ?? null,
     status: area.status, sortOrder: area.sortOrder, notes: area.notes || null,
 })
 
@@ -16,7 +17,7 @@ export const observationFields = (observation: InspectionObservation): NonNullab
     metricUnit: observation.metricUnit || null,
 })
 
-export const photoFields = (photo: InspectionPhoto): NonNullable<UpdateInspectionPhotoDto['expected']> => ({
+export const photoFields = (photo: Pick<InspectionPhoto, 'caption' | 'isMain'>): NonNullable<UpdateInspectionPhotoDto['expected']> => ({
     caption: photo.caption || null, isMain: Boolean(photo.isMain),
 })
 

@@ -19,6 +19,7 @@ type Props = {
     draft: ObservationCaptureDraft;
     storedPreview?: string;
     saving: boolean;
+    draftStatus?: 'idle' | 'saving' | 'saved' | 'error';
     online: boolean;
     pendingCount: number;
     syncing: boolean;
@@ -42,7 +43,7 @@ function PhotoTool({ name, icon: Icon, onClick, disabled, active }: {
     );
 }
 
-export function ObservationCaptureEditor({ accountId, areaName, draft, storedPreview, saving, online, pendingCount, syncing,
+export function ObservationCaptureEditor({ accountId, areaName, draft, storedPreview, saving, draftStatus, online, pendingCount, syncing,
     onSync, onChange, onSave, onClose }: Props) {
     const camera = useRef<HTMLInputElement>(null);
     const gallery = useRef<HTMLInputElement>(null);
@@ -53,7 +54,7 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
     const turns = draft.turns ?? 0;
     const marks = draft.marks ?? [];
     const priority = draft.priority ?? 'informativa';
-    const canSave = priority === 'informativa' ? Boolean(draft.file) : Boolean(draft.observation || draft.description.trim().length >= 2);
+    const canSave = priority === 'informativa' ? Boolean(draft.file || draft.informativePhoto) : Boolean(draft.observation || draft.description.trim().length >= 2);
 
     const pick = (event: ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
@@ -80,7 +81,7 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                 <button type="button" onClick={onClose} disabled={saving} aria-label="Volver al área"
                     className="inline-flex min-h-10 items-center gap-2 rounded-lg px-2 text-left hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-white">
                     <ArrowLeft aria-hidden="true" className="size-5 shrink-0" />
-                    <span><span className="block font-semibold">{draft.observation ? 'Editar observación' : 'Nueva observación'}</span>
+                        <span><span className="block font-semibold">{draft.informativePhoto ? 'Editar foto informativa' : draft.observation ? 'Editar observación' : 'Nueva observación'}</span>
                         <span className="block text-xs text-blue-100">{areaName}</span></span>
                 </button>
                 <button type="button" onClick={onSync} disabled={!online || syncing || !pendingCount}
@@ -89,6 +90,10 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                     {syncing ? 'Sincronizando…' : !online ? 'Sin conexión' : pendingCount ? `${pendingCount} por sincronizar ↻` : 'En línea'}
                 </button>
             </header>
+            <p role="status" className="min-h-4 px-3 text-xs text-slate-600 dark:text-slate-300">
+                {draftStatus === 'saving' ? 'Guardando borrador en este teléfono…'
+                    : draftStatus === 'saved' ? 'Borrador guardado en este teléfono.' : ''}
+            </p>
             <fieldset disabled={saving} className="min-w-0 space-y-3 px-2.5 sm:px-4">
                 <legend className="sr-only">Foto, prioridad y descripción</legend>
                 <input ref={camera} type="file" accept="image/*" capture="environment" className="hidden" onChange={pick} />
@@ -119,11 +124,11 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                             }}>×</button>}
                     </div>
                     <div className="space-y-1.5" aria-label="Herramientas de foto">
-                        <PhotoTool name="Cámara" icon={Camera} onClick={() => camera.current?.click()} />
-                        <PhotoTool name="Galería" icon={Images} onClick={() => gallery.current?.click()} />
+                        <PhotoTool name="Cámara" icon={Camera} onClick={() => camera.current?.click()} disabled={Boolean(draft.informativePhoto)} />
+                        <PhotoTool name="Galería" icon={Images} onClick={() => gallery.current?.click()} disabled={Boolean(draft.informativePhoto)} />
                         <PhotoTool name="Marcar" icon={PencilLine} onClick={() => setMarking(value => !value)} disabled={!draft.file || !thumbnail} active={marking} />
                         <PhotoTool name="Girar" icon={RotateCw} onClick={() => onChange(value => ({ ...value, turns: ((value.turns ?? 0) + 1) % 4 }))} disabled={!draft.file} />
-                        <PhotoTool name="Principal" icon={Star} onClick={() => onChange(value => ({ ...value, isMain: !value.isMain }))} disabled={!draft.file} active={Boolean(draft.isMain)} />
+                        <PhotoTool name="Principal" icon={Star} onClick={() => onChange(value => ({ ...value, isMain: !value.isMain }))} disabled={!draft.file && !draft.informativePhoto} active={Boolean(draft.isMain)} />
                     </div>
                 </div>
                 {(marking || marks.length > 0 || turns > 0 || draft.file && !thumbnail && !loading) && <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
@@ -139,7 +144,7 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                         {priorities.map(option => (
                             <label key={option.value} className="cursor-pointer">
                                 <input type="radio" name="capture-priority" className="peer sr-only"
-                                    disabled={option.value === 'informativa' && Boolean(draft.observation)}
+                                    disabled={Boolean(draft.informativePhoto) || option.value === 'informativa' && Boolean(draft.observation)}
                                     checked={priority === option.value || option.value === 'alta' && priority === 'critica'}
                                     onChange={() => onChange(value => ({ ...value, priority: option.value }))} />
                                 <span className="flex min-h-12 items-start gap-1 rounded-lg border border-transparent p-1.5 text-xs peer-checked:border-blue-300 peer-checked:bg-white peer-focus-visible:ring-2 peer-focus-visible:ring-blue-600 peer-disabled:opacity-45 dark:peer-checked:bg-slate-900">

@@ -339,6 +339,7 @@ export interface InspectionArea {
     lengthM: number | null;
     widthM: number | null;
     calculatedAreaM2: number | null;
+    measurementMode?: 'manual' | 'automatico' | null;
     ceilingHeightM: number | null;
     notes?: string | null;
     status: ExecutionAreaStatus;
@@ -430,6 +431,7 @@ export interface CreateInspectionAreaDto {
     category: string;
     lengthM?: number | null;
     widthM?: number | null;
+    measurementMode?: InspectionArea['measurementMode'];
     ceilingHeightM?: number | null;
     notes?: string | null;
     status?: ExecutionAreaStatus;

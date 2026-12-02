@@ -39,6 +39,7 @@ export const useOnlineStatus = () => {
     const effectiveOnline = isOnline && manualOnlineEnabled;
 
     const setManualOnline = useCallback((enabled: boolean) => {
+        if (enabled && !navigator.onLine) return;
         setManualOnlineEnabled(enabled);
         try {
             localStorage.setItem(STORAGE_KEY, String(enabled));

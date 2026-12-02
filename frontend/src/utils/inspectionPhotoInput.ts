@@ -9,8 +9,45 @@ async function imageType(file: File) {
     if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
     if (bytes[0] === 0x89 && ascii(1, 8) === 'PNG\r\n\x1a\n') return 'image/png'
     if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WEBP') return 'image/webp'
-    if (ascii(4, 8) === 'ftyp' && (/^hei[cfmx]|^mif1|^msf1/.test(ascii(8, 12)) || /\.hei[cf]$/i.test(file.name))) return 'heif'
+    if (ascii(4, 8) === 'ftyp' && /^(hei[cfmx]|mif1|msf1)$/.test(ascii(8, 12))) return 'heif'
     return null
+}
+
+async function dimensions(file: Blob) {
+    const data = new DataView(await file.slice(0, 256 * 1024).arrayBuffer())
+    if (data.byteLength < 4) return
+    if (data.byteLength >= 24 && data.getUint32(0) === 0x89504e47) {
+        return { width: data.getUint32(16), height: data.getUint32(20) }
+    }
+    if (data.getUint16(0) !== 0xffd8) return
+    for (let index = 2; index + 4 < data.byteLength;) {
+        if (data.getUint8(index++) !== 0xff) return
+        while (index < data.byteLength && data.getUint8(index) === 0xff) index++
+        if (index + 3 > data.byteLength) return
+        const marker = data.getUint8(index++)
+        if (marker === 0xda || marker === 0xd9) return
+        const size = data.getUint16(index)
+        if (size < 2 || index + size > data.byteLength) return
+        if ([0xc0, 0xc1, 0xc2, 0xc3, 0xc5, 0xc6, 0xc7, 0xc9, 0xca, 0xcb, 0xcd, 0xce, 0xcf].includes(marker) && size >= 7) {
+            return { width: data.getUint16(index + 5), height: data.getUint16(index + 3) }
+        }
+        index += size
+    }
+}
+
+export function bitmapOptions(size: { width: number; height: number } | undefined, maximum: number, fallbackWidth: number, resizeQuality: ResizeQuality): ImageBitmapOptions {
+    if (!size?.width || !size.height) return { resizeWidth: fallbackWidth, resizeQuality }
+    const longest = Math.max(size.width, size.height)
+    if (longest <= maximum) return {}
+    const scale = maximum / longest
+    // A single bound lets the browser retain EXIF orientation and aspect ratio.
+    return size.width >= size.height
+        ? { resizeWidth: Math.round(size.width * scale), resizeQuality }
+        : { resizeHeight: Math.round(size.height * scale), resizeQuality }
+}
+
+export async function createBoundedBitmap(file: Blob, maximum: number, fallbackWidth: number, quality: ResizeQuality) {
+    return createImageBitmap(file, bitmapOptions(await dimensions(file), maximum, fallbackWidth, quality))
 }
 
 export async function createCaptureThumbnail(file: File): Promise<Blob | undefined> {
@@ -19,7 +56,7 @@ export async function createCaptureThumbnail(file: File): Promise<Blob | undefin
         // Do not make older phones decode a full-size capture just to show a preview.
         return
     }
-    const bitmap = await createImageBitmap(file, { resizeWidth: 480, resizeQuality: 'low' })
+    const bitmap = await createBoundedBitmap(file, 640, 480, 'low')
     const canvas = document.createElement('canvas')
     try {
         const scale = Math.min(1, 640 / Math.max(bitmap.width, bitmap.height))
@@ -54,10 +91,12 @@ async function convertToJpeg(file: File, quarterTurns: number, marks: readonly P
     let source: ImageBitmap | HTMLImageElement | undefined
     let url: string | undefined
     try {
-        source = await createImageBitmap(file).catch(() => undefined)
+        source = await createBoundedBitmap(file, 2400, 1600, 'medium').catch(() => undefined)
     } catch { /* Older browsers can decode through the image element instead. */ }
     try {
         if (!source) {
+            const size = await dimensions(file)
+            if (size && size.width * size.height > 24_000_000) throw new Error('La cámara entregó una imagen demasiado grande para este equipo')
             url = URL.createObjectURL(file)
             const image = new Image()
             image.src = url
@@ -105,7 +144,9 @@ async function convertToJpeg(file: File, quarterTurns: number, marks: readonly P
 export async function prepareInspectionPhoto(file: File, quarterTurns = 0, marks: readonly PhotoPoint[] = []): Promise<File> {
     const type = await imageType(file)
     if (!type) throw new PhotoInputError('La captura no está en un formato admitido. Usa JPG, PNG o WebP; puedes conservar el original.')
-    if (type === 'heif' || file.size > maxPhotoBytes || quarterTurns % 4 !== 0 || marks.length) {
+    const size = await dimensions(file)
+    const oversized = size && size.width * size.height > 12_000_000
+    if (type === 'heif' || file.size > maxPhotoBytes || oversized || quarterTurns % 4 !== 0 || marks.length) {
         try {
             return await convertToJpeg(file, quarterTurns, marks)
         } catch {

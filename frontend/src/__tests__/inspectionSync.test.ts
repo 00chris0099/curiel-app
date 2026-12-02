@@ -9,6 +9,7 @@ const { api, db } = vi.hoisted(() => ({
         createExecutionPhoto: vi.fn(),
         updateExecutionSummary: vi.fn(),
         updateExecutionArea: vi.fn(),
+        deleteExecutionArea: vi.fn(),
         deleteExecutionObservation: vi.fn(),
         getExecution: vi.fn(),
         completeExecution: vi.fn(),
@@ -18,6 +19,7 @@ const { api, db } = vi.hoisted(() => ({
         getPendingQueueItems: vi.fn(),
         acknowledgeSyncItem: vi.fn(),
         getServerIdForLocalId: vi.fn(),
+        getServerRevisionForLocalId: vi.fn(),
         getUnsubmittedFieldDrafts: vi.fn(),
         updateSyncQueueItem: vi.fn(),
         discardSyncQueueItem: vi.fn(),
@@ -77,6 +79,21 @@ beforeEach(() => {
 })
 
 describe('sincronización de inspecciones', () => {
+    it('elimina un área creada sin conexión usando solo la revisión confirmada de su creación', async () => {
+        const revision = '2026-12-02T00:00:05.000Z';
+        queue = [
+            item('new-area', { entityType: 'area', action: 'create', clientId: 'local-area', data: { name: 'Área temporal', category: 'interior' } }),
+            item('delete-area', { entityType: 'area', action: 'delete', targetId: 'local-area' }),
+        ];
+        api.createExecutionArea.mockResolvedValue({ area: { id: 'db-area', updatedAt: revision } });
+        api.deleteExecutionArea.mockResolvedValue({});
+        db.getServerRevisionForLocalId.mockImplementation(async () =>
+            api.createExecutionArea.mock.calls.length ? revision : undefined);
+        await syncService.syncPendingInspectionChanges(activeAccount);
+        expect(api.deleteExecutionArea).toHaveBeenCalledExactlyOnceWith('inspection', 'db-area', revision);
+        expect(queue).toEqual([]);
+    });
+
     it('resuelve las dependencias locales y consulta al servidor antes de confirmar el cierre', async () => {
         queue = [
             completion,

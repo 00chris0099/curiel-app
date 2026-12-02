@@ -1,5 +1,5 @@
-import type { CreateInspectionPhotoDto, InspectionObservation, ObservationSeverity } from '../types'
-import { fieldsChanged } from '../utils/offlineEdits'
+import type { CreateInspectionPhotoDto, InspectionObservation, InspectionPhoto, ObservationSeverity } from '../types'
+import { fieldsChanged, photoFields } from '../utils/offlineEdits'
 import { prepareInspectionPhoto, type PhotoPoint } from '../utils/inspectionPhotoInput'
 import { addObservationEditorChanges, createLocalId, getServerIdForLocalId, photoQueueKey } from '../utils/offlineDb'
 
@@ -12,6 +12,7 @@ export type ObservationCaptureDraft = {
     editor?: boolean
     priority?: CapturePriority
     observation?: Pick<InspectionObservation, 'id' | 'description' | 'severity'>
+    informativePhoto?: Pick<InspectionPhoto, 'id' | 'caption' | 'isMain'>
     mutationId?: string
     editRevision?: string
     isMain?: boolean
@@ -30,6 +31,11 @@ export function newObservationCapture(areaId: string, observation?: InspectionOb
     }
 }
 
+export function editInformativePhoto(areaId: string, photo: InspectionPhoto): ObservationCaptureDraft {
+    return { ...newObservationCapture(areaId), priority: 'informativa', description: photo.caption || '', isMain: photo.isMain,
+        informativePhoto: { id: photo.id, caption: photo.caption, isMain: photo.isMain } };
+}
+
 export async function saveObservationCapture(accountId: string, inspectionId: string, areaId: string, draft: ObservationCaptureDraft) {
     const description = draft.description.trim()
     const priority = draft.priority ?? 'informativa'
@@ -37,7 +43,11 @@ export async function saveObservationCapture(accountId: string, inspectionId: st
     const items: Parameters<typeof addObservationEditorChanges>[2] = []
     let observationId = draft.observation?.id
 
-    if (priority === 'informativa') {
+    if (draft.informativePhoto) {
+        const data = fieldsChanged(photoFields(draft.informativePhoto), { caption: description || null, isMain: Boolean(draft.isMain) })
+        if (data) items.push({ inspectionId, entityType: 'photo', action: 'update', id: 'editor-photo:' + mutationId,
+            targetId: draft.informativePhoto.id, data })
+    } else if (priority === 'informativa') {
         if (observationId) throw new Error('Un hallazgo guardado no se puede convertir en una foto informativa.')
         if (!draft.file) throw new Error('Adjunta una foto para guardar la evidencia informativa.')
     } else if (draft.observation) {
@@ -58,7 +68,7 @@ export async function saveObservationCapture(accountId: string, inspectionId: st
             },
         })
     }
-    if (draft.file) {
+    if (draft.file && !draft.informativePhoto) {
         if (draft.file.size > 16 * 1024 * 1024) {
             throw new Error('La foto original supera 16 MB. Descarga una copia y vuelve a adjuntar una foto más pequeña.')
         }
