@@ -20,6 +20,8 @@ function versionReport(report) {
     return createHash('sha256').update(JSON.stringify([REPORT_TEMPLATE_VERSION, content])).digest('hex');
 }
 
+const exportStorageScope = (snapshot) => snapshot.reissued ? 'reissues' : snapshot.archived;
+
 function snapshotMedia(version, report) {
     let pending = mediaInFlight.get(version);
     if (!pending) {
@@ -113,6 +115,18 @@ async function closeSharedBrowser() {
 }
 
 class InspectionReportService {
+    buildReissueSnapshot(source) {
+        const sourceVersion = source.archived ? source.version : null;
+        const report = {
+            ...source.report,
+            layoutVersion: DEPAINSPECT_LAYOUT_ID,
+            inspectorSignature: null,
+            adminSignature: null,
+            reissue: { sourceVersion }
+        };
+        return { report, version: versionReport(report), reissued: true };
+    }
+
     async loadSnapshot(inspection, tx) {
         const db = tx || prisma.inspecciones;
         if (!tx && inspection.status === 'finalizada') {
@@ -208,15 +222,22 @@ class InspectionReportService {
         return { version: requested, archived: false };
     }
 
-    async findExport({ version, report, archived }, format) {
-        const file = await reportFileCache.find(report.inspection.id, version, format, archived);
-        return file ? { path: file, filename: this._buildFileName(report.inspection, format) } : null;
+    async findExport(snapshot, format) {
+        const { version, report } = snapshot;
+        const file = await reportFileCache.find(report.inspection.id, version, format, exportStorageScope(snapshot));
+        return file ? { path: file, filename: this._exportFileName(snapshot, format) } : null;
+    }
+
+    _exportFileName(snapshot, format) {
+        const name = this._buildFileName(snapshot.report.inspection, format);
+        return snapshot.reissued ? `copia-depainspect-${snapshot.version.slice(0, 8)}-${name}` : name;
     }
 
     queueExport(snapshot, format, options) {
         const { version, report, archived } = snapshot;
+        const storageScope = exportStorageScope(snapshot);
         return reportJobQueue.enqueue(report.inspection.id, version, format, async () => {
-            const filename = this._buildFileName(report.inspection, format);
+            const filename = this._exportFileName(snapshot, format);
             const cached = await this.findExport(snapshot, format);
             if (cached) return cached;
             if (archived && (report.layoutVersion === HTML_LAYOUT_ID || isDepaInspectLayout(report.layoutVersion))) {
@@ -227,9 +248,9 @@ class InspectionReportService {
             const buffer = format === 'docx'
                 ? await require('../pdf/inspectionReportDocx').buildInspectionReportDocx(report, media)
                 : await this._renderPdf(report, media, { archived });
-            const path = await reportFileCache.save(report.inspection.id, version, format, buffer, archived);
+            const path = await reportFileCache.save(report.inspection.id, version, format, buffer, storageScope);
             return { filename, path };
-        }, { ...options, archived });
+        }, { ...options, archived: storageScope });
     }
 
     async _renderPdf(report, media, { archived = false } = {}) {

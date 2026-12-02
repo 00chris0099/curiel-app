@@ -129,6 +129,36 @@ describe('sincronización de inspecciones', () => {
         expect(api.completeExecution).toHaveBeenCalledOnce()
     })
 
+    it('reintenta con la misma clave y el mismo original; no cierra hasta tener ambos archivos confirmados', async () => {
+        const original = new File(['bytes originales'], 'original.heif', { type: 'image/heif' })
+        const visible = new File(['versión marcada'], 'evidencia.jpg', { type: 'image/jpeg' })
+        queue = [item('marked', {
+            entityType: 'photo', action: 'create', clientId: 'stable-marked',
+            file: visible, fileName: visible.name, fileType: visible.type, originalFile: original,
+            data: { areaId: 'server-area', type: 'area', isMain: true },
+        }), completion]
+        api.createExecutionPhoto.mockRejectedValueOnce(new Error('Se cortó la conexión'))
+            .mockResolvedValueOnce({ photo: { id: 'db-photo', hasOriginal: true } })
+        await syncService.syncPendingInspectionChanges('test-account', 'inspection')
+        expect(api.completeExecution).not.toHaveBeenCalled()
+        expect(queue).toHaveLength(2)
+        await syncService.syncPendingInspectionChanges('test-account', 'inspection')
+        expect(api.createExecutionPhoto.mock.calls.map(call => call[1].clientId)).toEqual(['stable-marked', 'stable-marked'])
+        expect(api.createExecutionPhoto.mock.calls.map(call => call[3])).toEqual([original, original])
+        expect(api.completeExecution).toHaveBeenCalledOnce()
+        expect(queue).toEqual([])
+    })
+
+    it('retiene el original local cuando un backend anterior no lo confirma', async () => {
+        const original = new File(['sin confirmar'], 'original.jpg', { type: 'image/jpeg' })
+        queue = [item('marked', { entityType: 'photo', action: 'create', clientId: 'stable', originalFile: original,
+            data: { areaId: 'server-area', type: 'area' } }), completion]
+        await syncService.syncPendingInspectionChanges('test-account', 'inspection')
+        expect(db.acknowledgeSyncItem).not.toHaveBeenCalled()
+        expect(api.completeExecution).not.toHaveBeenCalled()
+        expect(queue[0]).toMatchObject({ syncStatus: 'failed', originalFile: original })
+    })
+
     it('aísla una foto rechazada y confirma otras evidencias, pero no envía el cierre', async () => {
         const invalid = { ...cover, id: 'heic', clientId: 'local-heic' }
         queue = [invalid, cover, completion]

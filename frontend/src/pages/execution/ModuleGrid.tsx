@@ -1,4 +1,4 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useCallback, type ReactNode } from 'react';
 import { CustomIcon, type CustomIconName } from '../../components/CustomIcon';
 import { ModuleSheet } from './ModuleSheet';
 
@@ -12,16 +12,17 @@ type ModuleDefinition = {
 type ModuleGridProps = {
     modules: ModuleDefinition[];
     children: ReactNode[];
+    activeModule: string | null;
+    onActiveModuleChange: (id: string | null) => void;
 };
 
-export const ModuleGrid = memo(({ modules, children }: ModuleGridProps) => {
-    const [activeModule, setActiveModule] = useState<string | null>(null);
-
+export const ModuleGrid = memo(({ modules, children, activeModule, onActiveModuleChange }: ModuleGridProps) => {
+    const closeModule = useCallback(() => onActiveModuleChange(null), [onActiveModuleChange]);
     const activeIndex = activeModule ? modules.findIndex((m) => m.id === activeModule) : -1;
     const activeDef = activeIndex >= 0 ? modules[activeIndex] : null;
 
     const handleToggle = (id: string) => {
-        setActiveModule((current) => (current === id ? null : id));
+        onActiveModuleChange(activeModule === id ? null : id);
     };
 
     return (
@@ -72,7 +73,7 @@ export const ModuleGrid = memo(({ modules, children }: ModuleGridProps) => {
                     isOpen={true}
                     title={activeDef.title}
                     icon={activeDef.icon}
-                    onClose={() => setActiveModule(null)}
+                    onClose={closeModule}
                 >
                     {children[activeIndex]}
                 </ModuleSheet>

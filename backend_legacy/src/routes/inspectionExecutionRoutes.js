@@ -1,6 +1,6 @@
 const express = require('express');
 const inspectionExecutionController = require('../controllers/inspectionExecutionController');
-const { uploadSingle } = require('../middlewares/upload');
+const { uploadExecutionEvidence } = require('../middlewares/upload');
 const { validateExecutionRevision } = require('../middlewares/executionRevision');
 const { authorize } = require('../middlewares/auth');
 const { requireInspectionAccess, requireExecutionWriteAccess } = require('../middlewares/inspectionPermissions');
@@ -18,7 +18,8 @@ router.delete('/areas/:areaId', validateExecutionRevision, inspectionExecutionCo
 router.post('/observations', inspectionExecutionController.createObservation);
 router.put('/observations/:observationId', inspectionExecutionController.updateObservation);
 router.delete('/observations/:observationId', validateExecutionRevision, inspectionExecutionController.deleteObservation);
-router.post('/photos', requireExecutionWriteAccess, uploadSingle, inspectionExecutionController.createPhoto);
+router.get('/photos/:photoId/original', inspectionExecutionController.downloadOriginalPhoto);
+router.post('/photos', requireExecutionWriteAccess, uploadExecutionEvidence, inspectionExecutionController.createPhoto);
 router.put('/photos/:photoId', inspectionExecutionController.updatePhoto);
 router.put('/summary', inspectionExecutionController.updateSummary);
 router.post('/complete', inspectionExecutionController.completeInspection);

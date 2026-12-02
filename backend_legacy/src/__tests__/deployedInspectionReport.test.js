@@ -5,6 +5,7 @@ const api = 'https://api-prueba.example.test';
 const web = 'https://app-prueba.example.test';
 const id = '89d554ad-113c-4f75-b726-0e6572ef0ab0';
 const version = 'b'.repeat(64);
+const preparationPath = '/api/v1/inspections/' + id + '/report/preparation';
 const bearer = 'sesion.de.prueba';
 const emailLink = api + '/api/v1/public/final-report?token=token.del.correo';
 const pdfBytes = Buffer.from('%PDF-1.7\nPDF ficticio');
@@ -27,6 +28,7 @@ function fixture(phase = 'antes', overrides = {}) {
         if (p === '/api/v1/health') return json({ success: true, status: 'operational' });
         if (p.endsWith('/' + id)) return json({ data: { status: phase === 'antes' ? 'lista_revision' : 'finalizada' } });
         if (p.endsWith('/delivery')) return json({ data: { status: 'sent' } });
+        if (p === preparationPath) return json({ data: { status: 'ready', version } });
         if (p.endsWith('/final-report')) {
             if (url.searchParams.get('token') === 'invalido') return new Response(null, { status: 404 });
             return reply(pdfBytes, { 'content-type': 'application/pdf', 'cache-control': 'private, no-store',
@@ -63,6 +65,20 @@ test('comprueba galería, preflight y descargas versionadas, esperando una expor
     expect(calls.filter(([url]) => url.pathname.endsWith('/report') || url.pathname.endsWith('/docx'))
         .every(([url]) => url.searchParams.get('version') === version)).toBe(true);
     expect(calls.every(([, req]) => req.redirect === 'manual' && ['OPTIONS', 'GET'].includes(req.method))).toBe(true);
+});
+
+test('no abre el visor cuando el borrador automático no se programó', async () => {
+    const { execute, fetcher } = fixture('antes', { [preparationPath]: () => json({ data: { status: 'idle' } }) });
+    await expect(execute()).rejects.toThrow('no fue programado');
+    expect(fetcher.mock.calls.some(([url]) => url.pathname.endsWith('/preview'))).toBe(false);
+});
+
+test('espera el borrador automático y comprueba que su versión coincida con la vista previa', async () => {
+    const stage = jest.fn().mockReturnValueOnce(json({ data: { status: 'processing' } }))
+        .mockReturnValueOnce(json({ data: { status: 'ready', version: 'd'.repeat(64) } }));
+    const { execute, wait } = fixture('antes', { [preparationPath]: stage });
+    await expect(execute()).rejects.toThrow('cambió de versión');
+    expect(wait).toHaveBeenCalledWith(5000);
 });
 
 test('comprueba por separado el PDF público antes de calentar la caché, sin enviar sesión al enlace', async () => {

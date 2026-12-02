@@ -6,9 +6,17 @@ import type { Inspection, InspectionArea, InspectionExecutionData, InspectionPho
 import {
     acknowledgeSyncItem, addSyncQueueItem, getCachedInspectionDetail, getCachedInspections,
     getExecutionDraft, getPendingQueueItems, getServerIdForLocalId, getOfflinePhotoPreviews, prepareOfflinePhotos,
-    saveCachedInspectionDetail, saveCachedInspections, saveExecutionDraft, saveFieldDraft, getFieldDraft, getUnsubmittedFieldDrafts,
-    saveExecutionSnapshot, getExecutionWorkspace, forgetExecutionSnapshot,
+    saveCachedInspectionDetail, saveCachedInspections, saveExecutionDraft, saveFieldDraft, getFieldDraft, getUnsubmittedFieldDrafts, getInspectionDraftIssues,
+    saveExecutionSnapshot, getExecutionWorkspace, forgetExecutionSnapshot, getObservationCatalog, saveObservationCatalog,
 } from '../utils/offlineDb'
+
+it('mantiene los textos frecuentes separados por cuenta y respeta un catálogo vacío', async () => {
+    await saveObservationCatalog('catalog-owner', ['Texto de prueba'])
+    expect(await getObservationCatalog('catalog-guest')).toBeUndefined()
+    expect(await getObservationCatalog('catalog-owner')).toEqual(['Texto de prueba'])
+    await saveObservationCatalog('catalog-owner', [])
+    expect(await getObservationCatalog('catalog-owner')).toEqual([])
+})
 
 it('separa la lista, detalles, borradores, fotos y asociaciones entre cuentas del mismo equipo', async () => {
     const inspection = { id: 'shared-inspection', projectName: 'Visible solo para la cuenta A' } as Inspection
@@ -105,6 +113,21 @@ it('protege una foto de ambiente sin nota, aunque ya esté marcada como principa
     await expect(addSyncQueueItem(account, { entityType: 'completion', action: 'upsert', inspectionId: 'visit', data: {} }))
         .rejects.toThrow('Guarda o adjunta los borradores')
 })
+
+it('identifica qué borrador abrir al terminar, sin incluir otras inspecciones ni selecciones vacías', async () => {
+    const user = 'draft-checklist';
+    await saveFieldDraft(user, 'visit', 'inspection', 'caption-edificio', { caption: 'Nota sin foto' });
+    await saveFieldDraft(user, 'visit', 'inspection', 'area-capture', { areaId: 'sala', description: '', file: null });
+    await saveFieldDraft(user, 'visit', 'cocina', 'photo-caption', { caption: 'Foto con nota', file: new Blob(['foto']) });
+    await saveFieldDraft(user, 'visit-another', 'terraza', 'photo-caption', { caption: 'Otra visita', file: new Blob(['otra']) });
+    expect(await getInspectionDraftIssues(user, 'visit')).toEqual(expect.arrayContaining([
+        { field: 'caption-edificio', subject: 'inspection', label: 'notas de fotos', hasPhoto: false },
+        { field: 'photo-caption', subject: 'cocina', label: 'fotos pendientes de adjuntar', hasPhoto: true },
+    ]));
+    expect(await getInspectionDraftIssues(user, 'visit')).toHaveLength(2);
+    await saveFieldDraft(user, 'visit', 'cocina', 'photo-caption', null);
+    expect(await getUnsubmittedFieldDrafts(user, 'visit')).toEqual(['notas de fotos']);
+});
 
 it('un reintento de rescate no sobrescribe una captura más nueva del mismo borrador', async () => {
     const newer = { description: 'Borrador nuevo' }

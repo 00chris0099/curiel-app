@@ -6,6 +6,7 @@ const { initRedis, closeRedis } = require('./utils/cache');
 const app = require('./app');
 const logger = require('./utils/logger');
 const { closeSharedBrowser } = require('./services/inspectionReportService');
+const { startReportPreparation, stopReportPreparation } = require('./services/reportPreparation');
 
 initSentry();
 
@@ -17,6 +18,7 @@ const startServer = async () => {
         logger.info('Todas las bases de datos conectadas exitosamente');
 
         initRedis();
+        if (config.server.env !== 'test') startReportPreparation();
 
         if (config.server.env === 'production') {
             const { startFinalReportDelivery } = require('./services/finalReportDelivery');
@@ -47,6 +49,7 @@ const startServer = async () => {
 
 const gracefulShutdown = async (signal) => {
     logger.info(`${signal} received, shutting down gracefully`);
+    stopReportPreparation();
     await closeSharedBrowser();
     await disconnectAll();
     await closeRedis();

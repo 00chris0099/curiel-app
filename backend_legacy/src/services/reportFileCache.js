@@ -12,7 +12,8 @@ let cleanup;
 function location(id, version, format, archived) {
     const filename = `${id}-${version}.${format}`;
     if (!FILE_NAME.test(filename)) throw new Error('Identificador de informe inválido');
-    return path.resolve(config.pdf.storagePath, ...(archived ? ['final'] : []), filename);
+    const folder = archived === 'reissues' ? ['reissues'] : archived ? ['final'] : [];
+    return path.resolve(config.pdf.storagePath, ...folder, filename);
 }
 
 async function find(id, version, format, archived = false) {
@@ -51,7 +52,7 @@ async function publish(file, archived, prepare) {
     try {
         await prepare(temp);
         if (archived) {
-            // Atomic publication without replacing an already approved file, even
+            // Atomic publication without replacing an approved file or a separate reissue, even
             // when more than one API instance is using the same private volume.
             try { await fs.link(temp, file); }
             catch (error) { if (error.code !== 'EEXIST') throw error; }

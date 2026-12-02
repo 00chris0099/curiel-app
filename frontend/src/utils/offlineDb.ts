@@ -44,7 +44,7 @@ export type OfflineSyncItemPayload =
   | ({ entityType: 'observation'; action: 'create'; data: CreateInspectionObservationDto; clientId: string })
   | ({ entityType: 'observation'; action: 'update'; targetId: string; data: UpdateInspectionObservationDto })
   | ({ entityType: 'observation'; action: 'delete'; targetId: string; expectedUpdatedAt?: string })
-  | ({ entityType: 'photo'; action: 'create'; data: CreateInspectionPhotoDto; clientId: string; file?: Blob | null; fileName?: string; fileType?: string; previewUrl?: string })
+  | ({ entityType: 'photo'; action: 'create'; data: CreateInspectionPhotoDto; clientId: string; file?: Blob | null; fileName?: string; fileType?: string; originalFile?: File; previewUrl?: string })
   | ({ entityType: 'photo'; action: 'update'; targetId: string; data: UpdateInspectionPhotoDto })
   | ({ entityType: 'photo'; action: 'delete'; targetId: string; expectedUpdatedAt?: string })
   | ({ entityType: 'summary'; action: 'upsert'; data: UpdateInspectionExecutionSummaryDto })
@@ -392,6 +392,24 @@ export const clearExecutionDraft = async (accountId: string, inspectionId: strin
   await db.delete('executionDrafts', inspectionId)
 }
 
+const observationCatalogKey = 'catalog:observations'
+export const getObservationCatalog = async (accountId: string) => {
+  const db = await dbForAccount(accountId)
+  const record = await db.get('executionDrafts', observationCatalogKey)
+  if (!record) return undefined
+  if (!Array.isArray(record.fieldValue) || !record.fieldValue.every(item => typeof item === 'string')) {
+    throw new Error('El catálogo local no se pudo leer.')
+  }
+  return record.fieldValue as string[]
+}
+export const saveObservationCatalog = async (accountId: string, entries: string[]) => {
+  if (entries.length > 40 || entries.some(item => !item.trim() || item.length > 240)) {
+    throw new Error('El catálogo admite hasta 40 textos de 240 caracteres.')
+  }
+  const db = await dbForAccount(accountId)
+  await db.put('executionDrafts', { inspectionId: observationCatalogKey, fieldValue: entries, updatedAt: new Date().toISOString() })
+}
+
 const fieldDraftWrites = new Map<string, Promise<void>>()
 
 const fieldDraftKey = (inspectionId: string, subject: string, field: string) =>
@@ -440,34 +458,57 @@ export function saveFieldDraft(accountId: string, inspectionId: string, subject:
   return task
 }
 
-export async function getUnsubmittedFieldDrafts(accountId: string, inspectionId: string) {
+export type InspectionDraftIssue = {
+  field: string
+  subject: string
+  label: string
+  hasPhoto: boolean
+}
+
+export async function getInspectionDraftIssues(accountId: string, inspectionId: string) {
   await fieldDraftWrites.get(fieldDraftKey(accountId, inspectionId, 'writes'))
   const db = await dbForAccount(accountId)
-  const records = await db.getAll('executionDrafts')
-  const labels = new Set<string>()
+  const prefix = 'field:' + JSON.stringify([inspectionId]).slice(0, -1) + ','
+  const records = await db.getAll('executionDrafts', IDBKeyRange.bound(prefix, prefix + '\uffff'))
+  const issues: InspectionDraftIssue[] = []
   for (const record of records) {
-    if (!record.inspectionId.startsWith('field:')) continue
-    const [inspection, , field] = JSON.parse(record.inspectionId.slice(6)) as [string, string, string]
-    if (inspection !== inspectionId) continue
+    const [, subject, field] = JSON.parse(record.inspectionId.slice(6)) as [string, string, string]
     const value = record.fieldValue
+    const add = (label: string, hasPhoto = false, where = subject) => issues.push({ field, subject: where, label, hasPhoto })
     if (typeof value === 'string') {
-      if (value.trim()) labels.add('notas de fotos')
+      if (value.trim()) add('notas de fotos')
       continue
     }
     if (!value || typeof value !== 'object') continue
     const draft = value as {
-      file?: Blob; caption?: string; description?: string; targetId?: string | null;
+      file?: Blob; caption?: string; description?: string; targetId?: string | null; areaId?: string;
+      observation?: { id?: string }; priority?: string;
       values?: { title?: string; description?: string; recommendation?: string; metricValue?: string };
       form?: { name?: string };
     }
-    if (field === 'area' || field === 'edit-area' || (field === 'new-area' && draft.form?.name?.trim())) labels.add('medidas o datos de ambientes')
+    if (field === 'area' || field === 'edit-area' || (field === 'new-area' && draft.form?.name?.trim())) add('medidas o datos de ambientes')
     if (field === 'observation' && (draft.targetId || draft.values?.title?.trim() || draft.values?.description?.trim()
-      || draft.values?.recommendation?.trim() || draft.values?.metricValue?.trim())) labels.add('observaciones')
-    if (field === 'area-capture' && (draft.file || draft.description?.trim())) labels.add('fotos pendientes de adjuntar')
-    if ((field === 'photo-caption' || field.startsWith('caption-')) && draft.file) labels.add('fotos pendientes de adjuntar')
-    if ((field === 'photo-caption' || field.startsWith('caption-')) && draft.caption?.trim()) labels.add('notas de fotos')
+      || draft.values?.recommendation?.trim() || draft.values?.metricValue?.trim())) add('observaciones')
+    if (field === 'area-capture') {
+      if (draft.file) add('fotos pendientes de adjuntar', true, draft.areaId)
+      else if (draft.observation?.id || (draft.description?.trim() && draft.priority && draft.priority !== 'informativa')) {
+        add('observaciones', false, draft.areaId)
+      } else if (draft.description?.trim()) add('notas de fotos', false, draft.areaId)
+    }
+    if (field === 'photo-caption' || field.startsWith('caption-')) {
+      if (draft.file) add('fotos pendientes de adjuntar', true)
+      else if (draft.caption?.trim()) add('notas de fotos')
+    }
   }
-  return [...labels]
+  return Promise.all(issues.map(async (issue) => {
+    if (!issue.subject.startsWith('local-')) return issue
+    const mapping = await db.get('localIdMappings', issue.subject)
+    return { ...issue, subject: mapping?.serverId || issue.subject }
+  }))
+}
+
+export async function getUnsubmittedFieldDrafts(accountId: string, inspectionId: string) {
+  return [...new Set((await getInspectionDraftIssues(accountId, inspectionId)).map(issue => issue.label))]
 }
 
 let persistenceRequested = false
@@ -478,44 +519,77 @@ export function requestOfflinePersistence() {
 }
 
 // Sync queue
-export const addSyncQueueItem = async (accountId: string, item: ({ inspectionId: string } & OfflineSyncItemPayload) & { id?: string; syncStatus?: OfflineSyncStatus; errorMessage?: string | null }) => {
+type NewSyncItem = ({ inspectionId: string } & OfflineSyncItemPayload) & { id?: string; syncStatus?: OfflineSyncStatus; errorMessage?: string | null }
+
+export const addSyncQueueItem = async (accountId: string, item: NewSyncItem) => {
   if (item.entityType === 'completion' || (item.entityType === 'status' && item.data.status === 'lista_revision')) {
     if (hasUnsavedPhotos(accountId, item.inspectionId)) throw new Error('Resuelve las fotos sin guardar antes de enviar la inspección.')
     const drafts = await getUnsubmittedFieldDrafts(accountId, item.inspectionId)
     if (drafts.length) throw new Error('Guarda o adjunta los borradores antes de enviar: ' + drafts.join(', ') + '.')
   }
+  const [saved] = await enqueueInspectionChanges(accountId, item.inspectionId, [item])
+  return saved
+}
+
+type CaptureDraftTransition = { areaId: string; mutationId?: string; editRevision?: string; nextAreaId: string }
+
+// Save all evidence and close the draft in one IndexedDB commit. A reload
+// must see either the open draft or everything queued and the selected area.
+export function addObservationEditorChanges(accountId: string, inspectionId: string, items: Extract<NewSyncItem, { entityType: 'observation' | 'photo' }>[], transition: CaptureDraftTransition) {
+  return enqueueInspectionChanges(accountId, inspectionId, items, transition)
+}
+
+async function enqueueInspectionChanges(accountId: string, inspectionId: string, items: NewSyncItem[], transition?: CaptureDraftTransition) {
+  if (!items.length && !transition) return []
+  if (items.some(item => item.inspectionId !== inspectionId)) throw new Error('Los cambios no pertenecen a la misma inspección.')
   const db = await dbForAccount(accountId)
-  const tx = db.transaction('syncQueue', 'readwrite')
-  const queue = tx.store
-  const completionId = completionQueueId(item.inspectionId)
+  const tx = db.transaction(['syncQueue', 'executionDrafts'], 'readwrite')
+  const queue = tx.objectStore('syncQueue')
+  const completionId = completionQueueId(inspectionId)
   const currentCompletion = await queue.get(completionId)
-  if (currentCompletion && item.entityType !== 'completion') {
+  if (currentCompletion && (transition || items.some(item => item.entityType !== 'completion'))) {
     await tx.done
     throw new Error('Cancela el envío pendiente antes de registrar más cambios')
   }
-  const id = item.entityType === 'completion'
-    ? completionId
-    : item.id || (item.entityType === 'photo' && item.action === 'create'
-      ? `photo:${item.inspectionId}:${item.clientId}`
-      : createLocalId('queue'))
-  const existing = await queue.get(id)
-  if (existing) {
+  const saved: OfflineSyncItem[] = []
+  let added = false
+  try {
+    if (transition) {
+      const drafts = tx.objectStore('executionDrafts')
+      const key = fieldDraftKey(inspectionId, 'inspection', 'area-capture')
+      const current = (await drafts.get(key))?.fieldValue as Partial<CaptureDraftTransition> | undefined
+      if (!current || current.areaId !== transition.areaId || current.mutationId !== transition.mutationId || current.editRevision !== transition.editRevision) {
+        throw new Error('El borrador cambió en otra pantalla. Vuelve a abrir el área para revisar lo guardado.')
+      }
+      await drafts.put({ inspectionId: key, fieldValue: { areaId: transition.nextAreaId, description: '', file: null }, updatedAt: new Date().toISOString() })
+    }
+    for (const item of items) {
+      const id = item.entityType === 'completion'
+        ? completionId
+        : item.id || (item.entityType === 'photo' && item.action === 'create'
+          ? `photo:${inspectionId}:${item.clientId}`
+          : createLocalId('queue'))
+      const existing = await queue.get(id)
+      if (existing) {
+        saved.push(existing)
+        continue
+      }
+      const now = new Date().toISOString()
+      const queueItem: OfflineSyncItem = {
+        ...item, id, syncStatus: item.syncStatus || 'pending', createdAt: now, updatedAt: now,
+      } as OfflineSyncItem
+      await queue.add(queueItem)
+      saved.push(queueItem)
+      added = true
+    }
     await tx.done
-    return existing
+  } catch (error) {
+    try { tx.abort() } catch { /* The store may already have aborted the transaction. */ }
+    await tx.done.catch(() => undefined)
+    throw error
   }
-  const now = new Date().toISOString()
-  const queueItem: OfflineSyncItem = {
-    ...item,
-    id,
-    syncStatus: item.syncStatus || 'pending',
-    createdAt: now,
-    updatedAt: now,
-  } as OfflineSyncItem
-
-  await queue.add(queueItem)
-  await tx.done
-  publishOfflineChange({ accountId, inspectionId: item.inspectionId, kind: 'queued' })
-  return queueItem
+  if (added) publishOfflineChange({ accountId, inspectionId, kind: 'queued' })
+  return saved
 }
 
 export const updateSyncQueueItem = async (accountId: string, id: string, patch: Partial<OfflineSyncItem>) => {
@@ -773,11 +847,16 @@ export const mergeExecutionWithQueue = (base: InspectionExecutionData, queueItem
             url: item.previewUrl || item.data.url || '',
             caption: item.data.caption || null,
             clientId: item.clientId,
+            isMain: Boolean(item.data.isMain),
+            hasOriginal: Boolean(item.originalFile),
             uploadedById: 'offline',
             createdAt: item.createdAt,
             updatedAt: item.updatedAt,
           }
-          result.photos = [...result.photos.filter((existing) => existing.id !== photo.id), photo]
+          const areaPhotos = photo.isMain && photo.areaId
+            ? result.photos.map(existing => existing.areaId === photo.areaId ? { ...existing, isMain: false } : existing)
+            : result.photos
+          result.photos = [...areaPhotos.filter((existing) => existing.id !== photo.id), photo]
         }
         if (item.action === 'update') {
           const areaId = result.photos.find((photo) => photo.id === item.targetId)?.areaId

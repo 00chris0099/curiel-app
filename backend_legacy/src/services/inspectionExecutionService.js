@@ -2,7 +2,9 @@ const { prisma } = require('../lib/databases');
 const { AppError } = require('../middlewares/errorHandler');
 const { assertExecutionRevision } = require('../middlewares/executionRevision');
 const { persistInspectionPhoto } = require('./inspectionPhotoStorage');
+const { originalPath } = require('./inspectionPhotoOriginal');
 const notificationService = require('./notificationService');
+const { scheduleReportPreparation, wakeReportPreparation } = require('./reportPreparation');
 const logger = require('../utils/logger');
 
 const defaultAreas = [
@@ -275,7 +277,7 @@ class InspectionExecutionService {
         }
     }
 
-    async createPhoto(inspectionId, payload, file, userId, userRole, isMasterAdmin = false) {
+    async createPhoto(inspectionId, payload, file, userId, userRole, isMasterAdmin = false, original) {
         const inspection = await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
         this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
 
@@ -330,10 +332,24 @@ class InspectionExecutionService {
                 inspectionId, generalConclusion: defaults,
             }, update: {} });
             return saved;
-        }));
+        }), original);
 
         const summary = await prisma.inspecciones.inspectionSummary.findUnique({ where: { inspectionId } });
         return { photo: this._serializePhoto(photo), summary: summary && this._serializeSummary(summary) };
+    }
+
+    async getOriginalPhoto(inspectionId, photoId, userId, userRole, isMasterAdmin = false) {
+        await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin);
+        if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(photoId)) {
+            throw new AppError('No se encontró el original de esta foto', 404, 'PHOTO_ORIGINAL_NOT_FOUND');
+        }
+        const photo = await prisma.media.photo.findFirst({
+            where: { id: photoId, inspectionId }, select: { originalDigest: true, originalFormat: true }
+        });
+        if (!photo?.originalDigest || !photo.originalFormat) {
+            throw new AppError('No se encontró el original de esta foto', 404, 'PHOTO_ORIGINAL_NOT_FOUND');
+        }
+        return { path: originalPath(inspectionId, photo.originalDigest, photo.originalFormat), format: photo.originalFormat };
     }
 
     async updatePhoto(inspectionId, photoId, photoData, userId, userRole, isMasterAdmin = false) {
@@ -516,16 +532,18 @@ class InspectionExecutionService {
                     notifyInspector: Boolean(statusChange?.notifyInspector)
                 }
             });
+            await scheduleReportPreparation(tx, inspectionId, history.id);
             return { inspection, summary: this._serializeSummary(summary), history };
         });
 
         if (!result.repeated) {
+            wakeReportPreparation();
             try {
                 await notificationService.createAndNotifyForRoles(['admin', 'arquitecto', 'supervisor'], {
                     inspectionId,
                     type: 'inspection_ready_for_review',
                     title: 'Inspección lista para revisión',
-                    message: `El informe de la inspección ${result.inspection.projectName} ya está listo para ser revisado.`,
+                    message: `La inspección ${result.inspection.projectName} está lista para revisión. El borrador PDF se prepara automáticamente.`,
                     category: 'inspection',
                     sendEmail: true
                 }, [result.inspection.inspectorId]);
@@ -745,8 +763,11 @@ class InspectionExecutionService {
     }
 
     _serializePhoto(photo) {
+        const { originalDigest, originalFormat, ...visible } = photo;
         return {
-            ...photo,
+            ...visible,
+            hasOriginal: Boolean(originalDigest && originalFormat),
+            originalFormat: originalDigest ? originalFormat : undefined,
             latitude: this._toNumber(photo.latitude, null),
             longitude: this._toNumber(photo.longitude, null)
         };

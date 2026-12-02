@@ -2,17 +2,19 @@ const { createHash } = require('crypto');
 const { prisma } = require('../lib/databases');
 const { uploadToCloudinary, cloudinary } = require('../utils/cloudinary');
 const { AppError } = require('../middlewares/errorHandler');
+const { readOriginal, storeOriginal } = require('./inspectionPhotoOriginal');
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 
-async function persistInspectionPhoto(data, file, save = (record) => prisma.media.photo.create({ data: record })) {
+async function persistInspectionPhoto(data, file, save = (record) => prisma.media.photo.create({ data: record }), originalFile) {
     const { inspectionId, clientId, areaId, observationId, checklistItemId, type } = data;
     if (!file?.buffer && !data.url) {
         throw new AppError('Debes adjuntar una foto o indicar una URL válida', 400, 'PHOTO_SOURCE_REQUIRED');
     }
 
     const context = [areaId || null, observationId || null, checklistItemId || null, type];
-    const fingerprint = hash(JSON.stringify([...context, file?.buffer ? hash(file.buffer) : data.url]));
+    const original = readOriginal(originalFile);
+    const fingerprint = hash(JSON.stringify([...context, file?.buffer ? hash(file.buffer) : data.url, ...(original ? [original.digest] : [])]));
     const uploadKey = clientId || null;
     const findExisting = async () => {
         if (uploadKey) {
@@ -38,8 +40,19 @@ async function persistInspectionPhoto(data, file, save = (record) => prisma.medi
             orderBy: { createdAt: 'asc' }
         });
     };
+    const confirmExisting = async (existing) => {
+        if (original) {
+            if (existing.originalDigest !== original.digest || existing.originalFormat !== original.format) {
+                throw new AppError('La foto registrada no coincide con este original. Conserva el archivo local antes de resolver el conflicto.', 409, 'PHOTO_ORIGINAL_CONFLICT');
+            }
+            // A replay after losing a volume or a response must not acknowledge a missing original.
+            await storeOriginal(inspectionId, original);
+        }
+        return existing;
+    };
     const existing = await findExisting();
-    if (existing) return existing;
+    if (existing) return confirmExisting(existing);
+    if (original) await storeOriginal(inspectionId, original);
 
     let { url } = data;
     let publicId = null;
@@ -52,12 +65,15 @@ async function persistInspectionPhoto(data, file, save = (record) => prisma.medi
     }
 
     try {
-        return await save({ ...data, url, publicId, uploadKey, fingerprint });
+        return await save({
+            ...data, url, publicId, uploadKey, fingerprint,
+            ...(original ? { originalDigest: original.digest, originalFormat: original.format } : {}),
+        });
     } catch (error) {
         if (error.code !== 'P2002') throw error;
         const stored = await findExisting();
         if (!stored) throw error;
-        return stored;
+        return confirmExisting(stored);
     }
 }
 

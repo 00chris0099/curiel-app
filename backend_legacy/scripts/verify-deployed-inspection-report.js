@@ -142,6 +142,27 @@ async function verifyDeployment(options, { bearer, emailLink, fetcher = fetch, w
     check((await readJson(inspection, 'Inspección ficticia'))?.data?.status === requiredStatus,
         `La inspección de prueba debe estar en estado ${requiredStatus}.`);
 
+    let preparedVersion;
+    if (phase === 'antes') {
+        // Visiting the preview queues an export. Check automatic preparation first so it cannot hide a broken worker.
+        const deadline = now() + 120_000;
+        for (let attempt = 0; attempt < 25 && now() < deadline; attempt++) {
+            const preparation = await request(base + '/report/preparation', 'Preparación automática', { auth: true });
+            await expectStatus(preparation, 200, 'Preparación automática');
+            const state = (await readJson(preparation, 'Preparación automática'))?.data;
+            if (state?.status === 'ready') {
+                check(hashPattern.test(state.version || ''), 'El borrador automático no indicó una versión válida.');
+                preparedVersion = state.version;
+                break;
+            }
+            check(['pending', 'processing'].includes(state?.status),
+                'El borrador automático no fue programado, perdió su archivo o falló. Revisa la cola sin abrir el visor.');
+            if (now() + 5000 >= deadline) break;
+            await wait(5000);
+        }
+        check(preparedVersion, 'El borrador automático no quedó listo en dos minutos. Revisa la cola de la API.');
+    }
+
     let publicPdf;
     if (link) {
         const delivery = await request(base + '/report/delivery', 'Entrega del informe', { auth: true });
@@ -177,7 +198,7 @@ async function verifyDeployment(options, { bearer, emailLink, fetcher = fetch, w
     const preview = await request(previewPath, 'Vista previa', { auth: true });
     await expectStatus(preview, 200, 'Vista previa');
     const version = preview.headers.get('x-report-version');
-    if (!hashPattern.test(version || '') || (previousVersion && version !== previousVersion)
+    if (!hashPattern.test(version || '') || (previousVersion && version !== previousVersion) || (preparedVersion && version !== preparedVersion)
         || !browserCanReadVersion(preview, web)
         || !hasHeaderToken(preview, 'cache-control', 'no-store') || contentType(preview) !== 'text/html') {
         await release(preview);

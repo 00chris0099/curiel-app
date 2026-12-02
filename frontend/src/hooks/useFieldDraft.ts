@@ -95,10 +95,22 @@ export function useFieldDraft<T>(accountId: string, inspectionId: string | undef
     }, [])
 
     const flush = useCallback(() => writes.current, [])
-    const clearIfCurrent = useCallback((saved: T | null) => {
-        if (current.current === saved) return setValue(null)
+    const replaceIfCurrent = useCallback((saved: T | null, next: T | null) => {
+        if (current.current === saved) return setValue(next)
         return writes.current
     }, [setValue])
+    const clearIfCurrent = useCallback((saved: T | null) => replaceIfCurrent(saved, null), [replaceIfCurrent])
+
+    // The specialized editor has already updated IndexedDB in the same transaction as the queue.
+    const adoptCommitted = useCallback((previous: T, next: T) => {
+        if (current.current !== previous) return
+        current.current = next
+        durable.current = next
+        unresolved.current = false
+        writes.current = Promise.resolve(true)
+        setStored(next)
+        setStatus('saved')
+    }, [])
 
     return {
         value: restored === scope ? stored : null,
@@ -106,6 +118,8 @@ export function useFieldDraft<T>(accountId: string, inspectionId: string | undef
         status,
         setValue,
         flush,
+        replaceIfCurrent,
+        adoptCommitted,
         clearIfCurrent,
         retry: () => restored === scope ? setValue(current.current) : setRestoreAttempt(attempt => attempt + 1),
     }

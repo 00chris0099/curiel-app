@@ -34,6 +34,15 @@ const upload = multer({
  * Middleware para subir una sola imagen
  */
 const uploadSingle = upload.single('photo');
+const PHOTO_ORIGINAL_MAX_BYTES = 16 * 1024 * 1024;
+const executionEvidence = multer({
+    storage,
+    limits: { fileSize: PHOTO_ORIGINAL_MAX_BYTES, files: 2, fields: 12, fieldSize: 64 * 1024 },
+    fileFilter(req, file, cb) {
+        if (file.fieldname === 'original') return cb(null, true); // Validated by its bytes, never served inline.
+        return fileFilter(req, file, cb);
+    },
+}).fields([{ name: 'photo', maxCount: 1 }, { name: 'original', maxCount: 1 }]);
 
 /**
  * Middleware para subir múltiples imágenes
@@ -43,13 +52,13 @@ const uploadMultiple = upload.array('photos', 10); // Máximo 10 fotos
 /**
  * Wrapper para manejar errores de multer
  */
-const handleUploadError = (uploadMiddleware) => {
+const handleUploadError = (uploadMiddleware, sizeLabel = '10 MB') => {
     return (req, res, next) => {
         uploadMiddleware(req, res, (err) => {
             if (err instanceof multer.MulterError) {
                 if (err.code === 'LIMIT_FILE_SIZE') {
                     return next(new AppError(
-                        'El archivo excede el tamaño máximo permitido (10MB)',
+                        `El archivo excede el tamaño máximo permitido (${sizeLabel})`,
                         413,
                         'FILE_TOO_LARGE'
                     ));
@@ -80,5 +89,6 @@ const handleUploadError = (uploadMiddleware) => {
 
 module.exports = {
     uploadSingle: handleUploadError(uploadSingle),
+    uploadExecutionEvidence: handleUploadError(executionEvidence, '16 MB para el original'),
     uploadMultiple: handleUploadError(uploadMultiple)
 };

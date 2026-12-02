@@ -62,6 +62,17 @@ router.get(
 
 router.get('/:id/report/delivery', authorize('admin', 'arquitecto'), requireInspectionReportAccess, inspectionReportController.getReportDelivery);
 router.post('/:id/report/delivery/retry', authorize('admin', 'arquitecto'), requireInspectionReportAccess, inspectionReportController.retryReportDelivery);
+router.get('/:id/report/preparation', authorize('admin', 'arquitecto', 'supervisor', 'inspector'), requireInspectionReportAccess, inspectionReportController.getPreparation);
+router.post('/:id/report/preparation/retry', authorize('admin', 'arquitecto', 'supervisor', 'inspector'), requireInspectionReportAccess, inspectionReportController.retryPreparation);
+
+const reissues = express.Router({ mergeParams: true });
+reissues.get('/', inspectionReportController.getReportReissues);
+reissues.post('/', inspectionReportController.createReportReissue);
+reissues.get('/:reissueVersion/preview', inspectionReportController.getReportPreview);
+reissues.get('/:reissueVersion/status', inspectionReportController.getReportJobStatus);
+reissues.get('/:reissueVersion/docx', inspectionReportController.downloadInspectionReportDocx);
+reissues.get('/:reissueVersion', inspectionReportController.downloadInspectionReport);
+router.use('/:id/report/reissues', authorize('admin', 'arquitecto'), requireInspectionReportAccess, reissues);
 
 // GET /api/v1/inspections/:id/report/preview - Vista previa HTML del informe
 router.get(

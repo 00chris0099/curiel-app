@@ -306,6 +306,9 @@ class InspectionService {
             if (!updated.count) {
                 throw new AppError('El estado cambió. Vuelve a cargar la inspección.', 409, 'STATUS_CONFLICT');
             }
+            if (oldStatus === 'lista_revision') {
+                await tx.inspectionReportPreparation.deleteMany({ where: { inspectionId } });
+            }
             if (newStatus === 'finalizada') {
                 await inspectionExecutionService.assertRequiredReportPhotos(inspectionId, tx);
                 const approval = await tx.inspectionSummary.updateMany({

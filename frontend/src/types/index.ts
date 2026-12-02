@@ -376,6 +376,8 @@ export interface InspectionPhoto {
     caption?: string | null;
     clientId?: string | null;
     isMain?: boolean;
+    hasOriginal?: boolean;
+    originalFormat?: 'jpg' | 'png' | 'webp' | 'heif';
     latitude?: number | null;
     longitude?: number | null;
     uploadedById: string;
@@ -662,6 +664,21 @@ export interface DashboardKPIs {
     dailyProductivity: Array<{ date: string; count: number }>;
 }
 export type InspectionReportFormat = 'pdf' | 'docx';
+
+export interface InspectionReportReissue {
+    version: string;
+    sourceVersion: string | null;
+    createdAt: string;
+}
+
+export interface InspectionReportReissues {
+    origin: 'archived' | 'reconstructed';
+    copies: InspectionReportReissue[];
+}
+
+export type InspectionReportPreparation =
+    | { status: 'idle' | 'pending' | 'processing' | 'failed' }
+    | { status: 'ready'; version: string };
 
 export type InspectionReportDelivery = {
     status: 'not_requested' | 'pending' | 'sending' | 'failed' | 'sent';

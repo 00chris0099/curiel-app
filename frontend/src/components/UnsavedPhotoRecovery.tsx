@@ -26,7 +26,7 @@ export function UnsavedPhotoRecovery() {
         .filter(entry => entry.accountId === accountId && !entry.busy)
     if (!entries.length) return null
     return (
-        <section aria-label="Fotos sin guardar" className="card mb-3 space-y-3 border border-amber-300 text-sm dark:border-amber-700">
+        <section id="fotos-por-recuperar" aria-label="Fotos sin guardar" className="card mb-3 scroll-mt-24 space-y-3 border border-amber-300 text-sm dark:border-amber-700">
             <p role="alert">Estas fotos todavía están solo en esta pestaña. Antes de cerrarla, reintenta guardarlas o guarda una copia.</p>
             {entries.map(entry => (
                 <div key={entry.id} className="space-y-2">

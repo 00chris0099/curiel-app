@@ -79,4 +79,13 @@ describe('descarga de informes en segundo plano', () => {
         await expect(result).resolves.toBeInstanceOf(Blob);
         expect(get.mock.calls[2]).toEqual(get.mock.calls[1]);
     });
+
+    it('consulta y descarga solo en las rutas privadas de la copia seleccionada', async () => {
+        get.mockResolvedValueOnce(receipt()).mockResolvedValueOnce(status('completed')).mockResolvedValueOnce(pdf());
+        const result = downloadInspectionExport('id', 'pdf', { reissueVersion: version });
+        await vi.advanceTimersByTimeAsync(3000);
+        await expect(result).resolves.toBeInstanceOf(Blob);
+        const route = `/inspections/id/report/reissues/${version}`;
+        expect(get.mock.calls.map(([path]) => path)).toEqual([route, `${route}/status`, route]);
+    });
 });

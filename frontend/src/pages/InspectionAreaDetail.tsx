@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
@@ -9,7 +9,9 @@ import ConnectionStatus from '../components/ConnectionStatus';
 import OfflineConflictControl from '../components/OfflineConflictControl';
 import { useOfflineSync } from '../hooks/useOfflineSync';
 import { useFieldDraft } from '../hooks/useFieldDraft';
+import { useCapturePreview } from '../hooks/useCapturePreview';
 import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
+import { getManualOnline } from '../hooks/useOnlineStatus';
 import { areaFields, fieldsChanged, observationFields, photoFields } from '../utils/offlineEdits';
 import { loadFieldExecution } from '../services/fieldExecution.service';
 import { saveFieldCapture } from '../services/fieldCapture.service';
@@ -107,6 +109,7 @@ type ObservationDraft = { targetId: string | null; clientId: string; base?: Obse
 
 export const InspectionAreaDetail = () => {
     const { id, areaId } = useParams<{ id: string; areaId: string }>();
+    const { hash } = useLocation();
     const navigate = useNavigate();
     const { user } = useAuthStore();
     const accountId = user?.id || '';
@@ -135,17 +138,10 @@ export const InspectionAreaDetail = () => {
     const [localWriteError, setLocalWriteError] = useState<string | null>(null);
     const areaGalleryInputRef = useRef<HTMLInputElement>(null);
     const areaCameraInputRef = useRef<HTMLInputElement>(null);
-    const draftPhotoPreview = useRef<HTMLImageElement>(null);
     const savingPhoto = useRef(false);
     const [isSavingPhoto, setIsSavingPhoto] = useState(false);
     const pendingPhoto = areaPhotoForm.file;
-    useEffect(() => {
-        const preview = draftPhotoPreview.current;
-        if (!preview || !pendingPhoto) return;
-        const url = URL.createObjectURL(pendingPhoto);
-        preview.src = url;
-        return () => URL.revokeObjectURL(url);
-    }, [pendingPhoto, isLoading]);
+    const { url: previewUrl, loading: previewLoading } = useCapturePreview(pendingPhoto);
 
     const {
         effectiveOnline: isOnline,
@@ -159,19 +155,20 @@ export const InspectionAreaDetail = () => {
         await loadExecution(true);
     });
 
-    const loadExecution = useCallback(async (preferSnapshot = false) => {
+    const loadExecution = useCallback(async (preferSnapshot = false, initial = false) => {
         if (!id) return;
         const slot = preferSnapshot ? localRefresh : activeLoad;
         slot.current?.abort();
         if (!preferSnapshot) localRefresh.current?.abort();
         const controller = new AbortController();
         slot.current = controller;
-        if (!preferSnapshot) setIsLoading(true);
+        if (initial) setIsLoading(true);
         setErrorMessage(null);
 
         try {
             await loadFieldExecution({
-                accountId, inspectionId: id, subjectId: areaId, online: isOnline, localOnly: preferSnapshot, signal: controller.signal,
+                accountId, inspectionId: id, subjectId: areaId, online: navigator.onLine && getManualOnline(),
+                localOnly: preferSnapshot, signal: controller.signal,
                 onCacheError: () => setLocalWriteError('No se pudo actualizar la copia sin conexión. Revisa el espacio disponible.'),
                 present: (data, pending, normalizedArea) => {
                     setQueueItems(pending);
@@ -190,16 +187,31 @@ export const InspectionAreaDetail = () => {
         } finally {
             if (!controller.signal.aborted) setIsLoading(false);
         }
-    }, [accountId, areaId, id, isOnline, scope]);
+    }, [accountId, areaId, id, scope]);
 
     useEffect(() => {
-        void loadExecution();
+        void loadExecution(false, true);
         return cancelLoads;
     }, [loadExecution, cancelLoads]);
+    const wasOnline = useRef(isOnline);
+    useEffect(() => {
+        if (isOnline && !wasOnline.current) void loadExecution();
+        wasOnline.current = isOnline;
+    }, [isOnline, loadExecution]);
 
     const selectedArea: InspectionArea | undefined = useMemo(() => {
         return execution?.areas.find((area) => area.id === (resolvedAreaId || areaId));
     }, [execution?.areas, areaId, resolvedAreaId]);
+    const selectedAreaKey = selectedArea?.id;
+    useEffect(() => {
+        if (isLoading || !selectedAreaKey || !['#fotos-del-area', '#observaciones-del-area'].includes(hash)) return;
+        const frame = requestAnimationFrame(() => {
+            const section = document.getElementById(hash.slice(1));
+            section?.scrollIntoView({ block: 'start' });
+            section?.focus({ preventScroll: true });
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [hash, isLoading, selectedAreaKey]);
 
     const areaObservations: InspectionObservation[] = useMemo(() => {
         return execution?.observations.filter((obs) => obs.areaId === (resolvedAreaId || areaId)) || [];
@@ -397,7 +409,8 @@ export const InspectionAreaDetail = () => {
     const handleAreaFileSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
         const file = event.target.files?.[0];
         event.target.value = '';
-        if (!file || !id || !areaId || !canEditExecutionContent) return;
+        if (!file || !id || !areaId || !canEditExecutionContent || savingPhoto.current) return;
+        if (pendingPhoto && !window.confirm('¿Reemplazar la captura que todavía no adjuntaste?')) return;
         setAreaPhotoForm(form => ({ ...form, file, quarterTurns: 0 }));
     };
 
@@ -628,7 +641,7 @@ export const InspectionAreaDetail = () => {
             {/* Observations */}
             <div className="card">
                 <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <h2 className="text-lg font-semibold">Observaciones técnicas</h2>
+                    <h2 id="observaciones-del-area" tabIndex={-1} className="scroll-mt-24 text-lg font-semibold">Observaciones técnicas</h2>
                     {canEditExecutionContent && (
                         <button
                             onClick={() => openObservation()}
@@ -742,7 +755,7 @@ export const InspectionAreaDetail = () => {
             </div>
 
             {/* Photos */}
-            <div id="fotos-del-area" className="card scroll-mt-24">
+            <div id="fotos-del-area" tabIndex={-1} className="card scroll-mt-24">
                 <h2 className="text-lg font-semibold mb-4">Fotos del área</h2>
                 <p className="mb-4 text-sm text-gray-500 dark:text-gray-400">
                     Marca una foto como principal para darle una página propia. Vincula las fotos de hallazgos a su observación para incluir su prioridad y descripción en el PDF.
@@ -751,9 +764,12 @@ export const InspectionAreaDetail = () => {
                     {pendingPhoto && (
                         <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-gray-700 dark:bg-gray-900">
                             <div className="grid aspect-[4/3] max-h-72 place-items-center overflow-hidden bg-slate-900">
-                                <img ref={draftPhotoPreview} alt="Vista previa de la evidencia"
+                                {previewUrl ? <img src={previewUrl} alt="Vista previa de la evidencia" decoding="async"
                                     className={`max-h-full max-w-full object-contain ${(areaPhotoForm.quarterTurns ?? 0) % 2 ? 'scale-75' : ''}`}
                                     style={{ transform: `rotate(${(areaPhotoForm.quarterTurns ?? 0) * 90}deg)` }} />
+                                    : <p role="status" className="px-4 text-center text-sm text-slate-200">
+                                        {previewLoading ? 'Preparando vista previa…' : 'Sin vista previa. El archivo sigue disponible para guardar.'}
+                                    </p>}
                             </div>
                             {canEditExecutionContent && (
                                 <div className="flex flex-wrap gap-2 p-3">
@@ -854,10 +870,21 @@ export const InspectionAreaDetail = () => {
                             </div>
                         </div>
                     )}
-                    {pendingPhoto && canEditExecutionContent && (
-                        <button type="button" className="btn btn-primary min-h-11 w-full" onClick={() => void handleSaveAreaPhoto()}>
-                            {isSavingPhoto ? 'Guardando foto…' : 'Guardar foto'}
-                        </button>
+                    {canEditExecutionContent && (pendingPhoto || areaPhotoForm.caption.trim()) && (
+                        <div className="space-y-2">
+                            <p role="status" className="text-sm text-gray-600 dark:text-gray-300">
+                                {isSavingPhoto ? 'Guardando en este equipo…' : pendingPhoto
+                                    ? 'Captura en borrador. Pulsa «Guardar foto» para adjuntarla a esta área.'
+                                    : 'La descripción no tiene una foto. Elige una o quita la descripción.'}
+                            </p>
+                            {pendingPhoto
+                                ? <button type="button" className="btn btn-primary min-h-11 w-full" onClick={() => void handleSaveAreaPhoto()}>
+                                    {isSavingPhoto ? 'Guardando foto…' : 'Guardar foto'}
+                                </button>
+                                : <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
+                                    if (window.confirm('¿Quitar la descripción que no tiene foto?')) setAreaPhotoForm(form => ({ ...form, caption: '' }));
+                                }}>Quitar descripción</button>}
+                        </div>
                     )}
                 </fieldset>
 

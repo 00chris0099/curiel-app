@@ -5,6 +5,8 @@ import { canUseOfflineSnapshot, getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
 import { Loader } from '../components/Loader';
 import { ReportDeliveryStatus } from '../components/inspections/ReportDeliveryStatus';
+import { ReportPreparationStatus } from '../components/inspections/ReportPreparationStatus';
+import { ReportReissues } from '../components/inspections/ReportReissues';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import inspectionService from '../services/inspection.service';
 import { isInspectionUnavailable } from '../services/fieldExecution.service';
@@ -70,7 +72,7 @@ export const InspectionDetail = () => {
     const activeLoad = useRef<AbortController | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [isUpdating, setIsUpdating] = useState(false);
-    const [showPreview, setShowPreview] = useState(false);
+    const [reportView, setReportView] = useState<{ scope: string; reissueVersion?: string }>();
     const [statusAction, setStatusAction] = useState<StatusActionConfig | null>(null);
     const [statusModal, setStatusModal] = useState<StatusModalState>(emptyStatusModalState);
     const [isEditingSquareMeters, setIsEditingSquareMeters] = useState(false);
@@ -255,6 +257,7 @@ export const InspectionDetail = () => {
     const locationLabel = getInspectionLocationLabel(inspection);
     const inspectorName = getInspectorName(inspection);
     const canDownloadReport = canGenerateInspectionReport(inspection, user || null);
+    const canReissueReport = inspection.status === 'finalizada' && canDownloadReport && (isMasterAdmin || userRole === 'admin' || userRole === 'arquitecto');
 
     const clientDisplayName = inspection.client
         ? (inspection.client.razonSocial || `${inspection.client.firstName || ''} ${inspection.client.lastName || ''}`.trim() || 'Cliente no registrado')
@@ -294,7 +297,7 @@ export const InspectionDetail = () => {
                 <div className="flex items-center gap-2">
                     {canDownloadReport && (
                         <button
-                            onClick={() => setShowPreview(true)}
+                            onClick={() => setReportView({ scope: detailScope })}
                             className="btn btn-secondary flex items-center gap-2 text-xs"
                         >
                             <CustomIcon name="clipboard-check" size="xs" tone="cream" />
@@ -304,8 +307,14 @@ export const InspectionDetail = () => {
                 </div>
             </div>
 
-            {id && inspection.status === 'finalizada' && canDownloadReport && (isMasterAdmin || userRole === 'admin' || userRole === 'arquitecto') &&
-                <ReportDeliveryStatus key={detailScope} inspectionId={id} online={effectiveOnline} />}
+            {id && inspection.status === 'lista_revision' && canDownloadReport &&
+                <ReportPreparationStatus key={detailScope} inspectionId={id} online={effectiveOnline} />}
+
+            {id && canReissueReport && <>
+                <ReportDeliveryStatus key={`delivery:${detailScope}`} inspectionId={id} online={effectiveOnline} />
+                <ReportReissues key={`reissues:${detailScope}`} inspectionId={id} online={effectiveOnline}
+                    onOpen={reissueVersion => setReportView({ scope: detailScope, reissueVersion })} />
+            </>}
 
             {/* Workflow Progress Timeline Stepper */}
             <div className="rounded-xl border border-gray-200 bg-white p-4 shadow-sm dark:border-gray-800 dark:bg-gray-900 sm:p-5">
@@ -644,13 +653,14 @@ export const InspectionDetail = () => {
                 </div>
             )}
 
-            {showPreview && (
+            {canDownloadReport && reportView?.scope === detailScope && (!reportView.reissueVersion || canReissueReport) && (
                 <Suspense fallback={<p role="status" className="fixed bottom-4 right-4 z-50 rounded-lg bg-white px-4 py-3 text-sm shadow dark:bg-gray-900">Abriendo informe…</p>}>
                     <ReportPreview
                         inspectionId={id || ''}
                         projectName={inspection.projectName}
+                        reissueVersion={reportView.reissueVersion}
                         isOpen
-                        onClose={() => setShowPreview(false)}
+                        onClose={() => setReportView(undefined)}
                     />
                 </Suspense>
             )}

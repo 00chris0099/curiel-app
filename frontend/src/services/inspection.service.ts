@@ -1,6 +1,6 @@
 import axios from 'axios';
 import apiClient from '../api/axios';
-import { downloadInspectionExport, type ReportDownloadOptions } from './reportExport';
+import { downloadInspectionExport, inspectionReportPath, ReportVersionChangedError, type ReportDownloadOptions } from './reportExport';
 import type {
     Inspection,
     InspectionArea,
@@ -10,6 +10,9 @@ import type {
     InspectionObservation,
     InspectionStats,
     InspectionReportDelivery,
+    InspectionReportPreparation,
+    InspectionReportReissue,
+    InspectionReportReissues,
     InspectionFilters,
     CreateInspectionAreaDto,
     CreateInspectionDto,
@@ -130,6 +133,18 @@ const inspectionService = {
         }
 
         return response.data.data;
+    },
+
+    async getReportPreparation(id: string, signal?: AbortSignal): Promise<InspectionReportPreparation> {
+        const { data } = await apiClient.get<ApiResponse<InspectionReportPreparation>>(`/inspections/${id}/report/preparation`, { signal, timeout: 10_000 });
+        if (!data.data) throw new Error('No se pudo consultar la preparación del PDF.');
+        return data.data;
+    },
+
+    async retryReportPreparation(id: string): Promise<InspectionReportPreparation> {
+        const { data } = await apiClient.post<ApiResponse<InspectionReportPreparation>>(`/inspections/${id}/report/preparation/retry`, undefined, { timeout: 10_000 });
+        if (!data.data) throw new Error('No se pudo confirmar la solicitud de preparación.');
+        return data.data;
     },
 
     async getReportDelivery(id: string, signal?: AbortSignal): Promise<InspectionReportDelivery> {
@@ -256,7 +271,7 @@ const inspectionService = {
         return response.data.data;
     },
 
-    async createExecutionPhoto(id: string, data: CreateInspectionPhotoDto, file?: File): Promise<ExecutionPhotoMutationResponse> {
+    async createExecutionPhoto(id: string, data: CreateInspectionPhotoDto, file?: File, original?: File): Promise<ExecutionPhotoMutationResponse> {
         const payload = new FormData();
 
         payload.append('type', data.type);
@@ -267,6 +282,7 @@ const inspectionService = {
         if (data.clientId) payload.append('clientId', data.clientId);
         if (data.isMain !== undefined) payload.append('isMain', String(data.isMain));
         if (file) payload.append('photo', file);
+        if (original) payload.append('original', original, original.name);
 
         const response = await apiClient.post<ApiResponse<ExecutionPhotoMutationResponse>>(`/inspections/${id}/execution/photos`, payload, {
             headers: {
@@ -279,6 +295,11 @@ const inspectionService = {
         }
 
         return response.data.data;
+    },
+
+    async downloadExecutionPhotoOriginal(inspectionId: string, photoId: string): Promise<Blob> {
+        const response = await apiClient.get<Blob>(`/inspections/${inspectionId}/execution/photos/${photoId}/original`, { responseType: 'blob' });
+        return response.data;
     },
 
     async updateExecutionSummary(id: string, data: UpdateInspectionExecutionSummaryDto): Promise<ExecutionSummaryResponse> {
@@ -307,8 +328,20 @@ const inspectionService = {
         return downloadInspectionExport(id, 'docx', options);
     },
 
-    async previewReport(id: string, signal?: AbortSignal): Promise<{ html: string; version: string }> {
-        const response = await apiClient.get<string>(`/inspections/${id}/report/preview`, {
+    async listReportReissues(id: string, signal?: AbortSignal): Promise<InspectionReportReissues> {
+        const { data } = await apiClient.get<ApiResponse<InspectionReportReissues>>(`${inspectionReportPath(id)}/reissues`, { signal, timeout: 10_000 });
+        if (!data.data) throw new Error('No se pudieron consultar las copias del informe.');
+        return data.data;
+    },
+
+    async createReportReissue(id: string, signal?: AbortSignal): Promise<InspectionReportReissue> {
+        const { data } = await apiClient.post<ApiResponse<InspectionReportReissue>>(`${inspectionReportPath(id)}/reissues`, undefined, { signal, timeout: 15_000 });
+        if (!data.data) throw new Error('No se pudo confirmar la creación de la copia.');
+        return data.data;
+    },
+
+    async previewReport(id: string, signal?: AbortSignal, reissueVersion?: string): Promise<{ html: string; version: string }> {
+        const response = await apiClient.get<string>(`${inspectionReportPath(id, reissueVersion)}/preview`, {
             responseType: 'text',
             timeout: 20000,
             signal,
@@ -317,6 +350,7 @@ const inspectionService = {
         if (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version)) {
             throw new Error('El servidor no devolvió una versión válida del informe.');
         }
+        if (reissueVersion && version !== reissueVersion) throw new ReportVersionChangedError('La versión no corresponde a la copia seleccionada.');
         return { html: response.data, version };
     },
 

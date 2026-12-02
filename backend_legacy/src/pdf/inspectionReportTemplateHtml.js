@@ -1,5 +1,6 @@
 const fs = require('fs');
 const path = require('path');
+const { copyLabel, copySourceNote } = require('./reportReissueLabel');
 
 const HTML_LAYOUT_ID = 'plantilla-informe-3x2';
 const DEPAINSPECT_LAYOUT_V1 = 'plantilla-informe-3x2-depainspect-v1';
@@ -55,7 +56,7 @@ function proseChunks(value) {
 }
 
 function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml: e, formatDate, formatDateTime, formatMetric, tagline, brandImage }) {
-    const { inspection, areas, summary, inspectorSignature, adminSignature } = report;
+    const { inspection, areas, summary, inspectorSignature, adminSignature, reissue } = report;
     const { buildingPhoto, planPhoto, sections, totalArea, inspectorName, inspectorRole, capValue,
         district, province, address, buildingName, apartmentNumber, serviceType, complianceText,
         allRecommendations, brandName, isDepaInspect } = model;
@@ -69,7 +70,7 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
     <header class="hd">
         <div>${brandImage ? `<span class="brand" role="img" aria-label="${e(brandName)}"></span>`
             : `<strong class="${isDepaInspect ? 'brand-text' : ''}">${e(brandName)}</strong>`}</div>
-        <span class="sl">${e(heading)}</span><span class="pg">Página ${pages.length + 1}</span>
+        <span class="sl">${e(heading)}</span><span class="pg">Página ${pages.length + 1}${reissue ? `<small class="copy-mark">${e(copyLabel)}</small>` : ''}</span>
     </header>
     <div class="bd">${content}</div>
     <footer class="ft">
@@ -97,6 +98,7 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
     const briefInfo = info.map(([label, value]) => [label, inline(value).length > 110 ? 'Ver información general (continuación).' : value]);
     const project = inline(inspection.projectName);
     page('cover', tagline, `<h1 class="ttl">INFORME DE INSPECCIÓN</h1><p>${e(project.length > 125 ? 'Ver información general (continuación).' : project)}</p>
+        ${reissue ? `<p class="copy-notice">${e(copySourceNote(reissue))}</p>` : ''}
         <h2>Información general</h2>${details(briefInfo)}
         <figure class="cover-image"><h2>Ubicación del inmueble</h2>${photo(buildingPhoto, 'Foto del edificio', 1000)}
             ${inline(buildingPhoto?.caption).length <= 160 ? note(buildingPhoto?.caption) : ''}</figure>
@@ -210,9 +212,9 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
         <p class="line"><strong>${e(name)}</strong><br>${e(role)}${cap ? `<br>CAP: ${e(cap)}` : ''}</p></div>`;
     page('signatures', tagline, `<h2>Cierre técnico</h2>
         ${details(briefInfo.filter(([label]) => ['Cliente', 'Dirección', 'Distrito', 'Fecha de inspección', 'Inmueble'].includes(label)))}
-        <h3>Informe realizado e inspeccionado por</h3><div class="sig">
+        ${reissue ? `<h3>Inspector registrado</h3><p>${e(inspectorName)} · ${e(inspectorRole)}</p><p class="copy-notice">${e(copySourceNote(reissue))}</p>` : `<h3>Informe realizado e inspeccionado por</h3><div class="sig">
         ${signature(inspectorSignature?.signatureUrl, 'Firma del inspector', inspectorName, inspectorRole, inspectorRole === 'arquitecto' ? capValue || 'No registrado' : null)}
-        ${signature(adminSignature?.url, 'Firma del administrador', 'Administrador', brandName)}</div>`);
+        ${signature(adminSignature?.url, 'Firma del administrador', 'Administrador', brandName)}</div>`}`);
     // Declare the logo once instead of repeating the same data URL on every page.
     const cssUrl = brandImage?.replace(/["\\<>\r\n\f]/g, character => '\\' + character.charCodeAt(0).toString(16) + ' ');
     const tokens = {

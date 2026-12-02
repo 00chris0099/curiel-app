@@ -8,6 +8,13 @@ const { Client } = require('pg');
 const { resolveSsl, sanitizeDatabaseUrl } = require('../lib/dbConnection');
 const { prisma, connectAll, disconnectAll } = require('../lib/databases');
 const config = require('../config');
+const { originalPath, readOriginal } = require('../services/inspectionPhotoOriginal');
+const { uploadToCloudinary } = require('../utils/cloudinary');
+
+jest.mock('../utils/cloudinary', () => ({
+    ...jest.requireActual('../utils/cloudinary'),
+    uploadToCloudinary: jest.fn(),
+}));
 
 let app;
 let adminToken;
@@ -418,6 +425,41 @@ describe('Inspection Execution Endpoints', () => {
 
             expect(res.status).toBe(400);
         });
+    });
+
+    it('sube original y derivada una sola vez y entrega el original por una descarga privada', async () => {
+        const original = readOriginal({ buffer: Buffer.from('ffd8ffe000104a464946000002', 'hex') });
+        const storedPath = originalPath(testInspectionId, original.digest, original.format);
+        const visible = Buffer.from('ffd8ffe000104a464946000003', 'hex');
+        const execution = `/api/v1/inspections/${testInspectionId}/execution`;
+        const clientId = 'phase2-original-' + randomUUID();
+        const post = () => request(app).post(execution + '/photos')
+            .set('Authorization', `Bearer ${inspectorToken}`).field('type', 'area').field('areaId', testAreaId)
+            .field('clientId', clientId).field('isMain', 'true')
+            .attach('photo', visible, { filename: 'marcada.jpg', contentType: 'image/jpeg' })
+            .attach('original', original.buffer, { filename: 'captura.jpg', contentType: 'application/octet-stream' });
+        let photo;
+        try {
+            uploadToCloudinary.mockResolvedValueOnce({ secure_url: 'https://example.test/vista.webp' });
+            photo = (await post().expect(201)).body.data.photo;
+            expect(photo).toMatchObject({ hasOriginal: true, isMain: true });
+            expect((await post().expect(201)).body.data.photo.id).toBe(photo.id);
+            expect(uploadToCloudinary).toHaveBeenCalledTimes(1);
+            const route = `${execution}/photos/${photo.id}/original`;
+            await request(app).get(route).expect(401);
+            const response = await request(app).get(route).set('Authorization', `Bearer ${inspectorToken}`)
+                .expect(200).expect('Content-Type', /application\/octet-stream/)
+                .expect('Cache-Control', 'private, no-store').expect('Content-Disposition', /attachment/);
+            expect(response.body).toEqual(original.buffer);
+            const listing = await request(app).get(execution).set('Authorization', `Bearer ${adminToken}`).expect(200);
+            const listed = listing.body.data.photos.find(item => item.id === photo.id);
+            expect(listed).toMatchObject({ hasOriginal: true, originalFormat: 'jpg', url: photo.url });
+            expect(listed).not.toHaveProperty('originalDigest');
+        } finally {
+            if (photo) await prisma.media.photo.delete({ where: { id: photo.id } });
+            await fs.promises.unlink(storedPath).catch(error => { if (error.code !== 'ENOENT') throw error; });
+            uploadToCloudinary.mockClear();
+        }
     });
 
     describe('PUT /api/v1/inspections/:id/execution/summary', () => {

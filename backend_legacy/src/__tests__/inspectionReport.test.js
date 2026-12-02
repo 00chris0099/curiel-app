@@ -49,6 +49,30 @@ test('una nota de foto, un dato o cualquiera de las firmas invalida la versión'
     for (const fields of changes) expect(versionReport({ ...report, ...fields })).not.toBe(version);
 });
 
+test('la copia usa DEPAINSPECT sin volver a aplicar las firmas del archivo histórico', async () => {
+    const report = { ...await sampleReport(), layoutVersion: CORPORATE_LAYOUT_ID };
+    const version = versionReport(report);
+    const source = { report, version, archived: true };
+    const copy = reportService.buildReissueSnapshot(source);
+    expect(copy.version).not.toBe(version);
+    expect(reportService.buildReissueSnapshot(source).version).toBe(copy.version);
+    expect(copy.report).toMatchObject({
+        layoutVersion: DEPAINSPECT_LAYOUT_ID, reissue: { sourceVersion: version }, inspectorSignature: null, adminSignature: null,
+        observations: report.observations, photos: report.photos, summary: report.summary,
+    });
+    expect(report).toMatchObject({ layoutVersion: CORPORATE_LAYOUT_ID, inspectorSignature: { signatureUrl: expect.any(String) } });
+    const html = buildInspectionReportHtml(copy.report, { preview: true });
+    expect(html).toContain('data-report-brand="depainspect"');
+    expect(html).toContain('Copia de consulta');
+    expect(html).not.toContain(report.inspectorSignature.signatureUrl);
+    const media = await loadReportMedia(copy.report, buildReportModel(copy.report));
+    const parts = docxParts(await buildInspectionReportDocx(copy.report, media));
+    const document = parts.get('word/document.xml').toString('utf8');
+    expect(document).toContain('No incluye firmas ni sustituye el informe original.');
+    expect(document).toContain('Revisión de acabados 1');
+    expect(document).not.toContain('Firma del inspector');
+});
+
 test('la cola difiere el trabajo, deduplica formato y versión y limita la concurrencia', async () => {
     const queue = new ReportJobQueue({ concurrency: 1 });
     const fake = jest.fn(async () => 'archivo existente');
@@ -135,6 +159,30 @@ test('reutiliza un borrador de la misma versión sin modificar el PDF ya archiva
         if (draft) await fs.unlink(draft);
         if (final) await fs.unlink(final);
         await fs.rmdir(path.join(dir, 'final')).catch(() => undefined);
+        await fs.rmdir(dir);
+    }
+});
+
+test('una reemisión no puede reemplazar un archivo aprobado aun con la misma clave física de prueba', async () => {
+    const { inspection: { id } } = await sampleReport();
+    const version = 'e'.repeat(64);
+    const previous = config.pdf.storagePath;
+    const dir = await fs.mkdtemp(path.join(tmpdir(), 'curiel-reissue-storage-'));
+    config.pdf.storagePath = dir;
+    let final;
+    let copy;
+    try {
+        final = await reportFileCache.save(id, version, 'pdf', Buffer.from('aprobado'), true);
+        copy = await reportFileCache.save(id, version, 'pdf', Buffer.from('copia'), 'reissues');
+        expect(path.dirname(copy)).toBe(path.join(dir, 'reissues'));
+        await reportFileCache.save(id, version, 'pdf', Buffer.from('cambio'), 'reissues');
+        expect(await fs.readFile(copy, 'utf8')).toBe('copia');
+        expect(await fs.readFile(final, 'utf8')).toBe('aprobado');
+    } finally {
+        config.pdf.storagePath = previous;
+        if (final) await fs.unlink(final);
+        if (copy) await fs.unlink(copy);
+        await Promise.all(['final', 'reissues'].map(name => fs.rmdir(path.join(dir, name)).catch(() => undefined)));
         await fs.rmdir(dir);
     }
 });

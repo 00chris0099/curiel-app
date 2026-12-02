@@ -5,6 +5,7 @@ import type { ApiResponse, InspectionReportJobStatus, InspectionReportFormat } f
 export interface ReportDownloadOptions {
     signal?: AbortSignal;
     version?: string;
+    reissueVersion?: string;
     retry?: boolean;
     onPending?: () => void;
 }
@@ -16,6 +17,13 @@ const mimeTypes: Record<InspectionReportFormat, string> = {
 
 const pollDelay = (retryAfter: unknown) => Math.max(3000, Math.min(10000, (Number(retryAfter) || 3) * 1000));
 const versionPattern = /^[a-f0-9]{64}$/;
+
+export function inspectionReportPath(id: string, reissueVersion?: string) {
+    const base = `/inspections/${id}/report`;
+    if (!reissueVersion) return base;
+    if (!versionPattern.test(reissueVersion)) throw new Error('La versión de la copia no es válida.');
+    return `${base}/reissues/${reissueVersion}`;
+}
 
 export class ReportVersionChangedError extends Error {
     constructor(message = 'El informe cambió. Actualiza la vista previa antes de volver a descargar.') {
@@ -74,9 +82,9 @@ async function retryReportRequest<T>(request: () => Promise<T>, deadline: number
 
 export async function downloadInspectionExport(id: string, format: InspectionReportFormat, options: ReportDownloadOptions = {}): Promise<Blob> {
     const { signal, onPending } = options;
-    let version = options.version;
+    let version = options.version ?? options.reissueVersion;
     let retry = options.retry;
-    const base = `/inspections/${id}/report`;
+    const base = inspectionReportPath(id, options.reissueVersion);
     const url = format === 'pdf' ? base : `${base}/docx`;
     const deadline = Date.now() + 10 * 60 * 1000;
     try {

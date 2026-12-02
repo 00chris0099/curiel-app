@@ -1,252 +1,218 @@
-import { memo, useEffect, useState, useRef, type FormEvent } from 'react';
+import { memo, useEffect, useRef, useState, type FormEvent } from 'react';
+import toast from 'react-hot-toast';
 import { CustomIcon } from '../../components/CustomIcon';
-import { AutoResizeTextarea } from '../../components/AutoResizeTextarea';
-import type { InspectionArea, InspectionObservation } from '../../types';
-import type { InspectionExecutionData } from '../../types';
 import { useFieldDraft } from '../../hooks/useFieldDraft';
-import { photoGalleryAccept } from '../../utils/inspectionPhotoInput';
+import { newObservationCapture, saveObservationCapture, type ObservationCaptureDraft } from '../../services/observationCapture.service';
+import type { InspectionArea, InspectionObservation, InspectionPhoto } from '../../types';
+import { createLocalId, getPendingQueueItems, getServerIdForLocalId } from '../../utils/offlineDb';
+import { downloadPhotoCopy } from '../../utils/unsavedPhotos';
+import inspectionService from '../../services/inspection.service';
+import { ObservationCaptureEditor } from './ObservationCaptureEditor';
 
-type ModuleObservacionesProps = {
+type Props = {
     accountId: string;
     inspectionId?: string;
     areas: InspectionArea[];
     observations: InspectionObservation[];
-    photos: InspectionExecutionData['photos'];
-    busyAction: string | null;
+    photos: InspectionPhoto[];
     canEdit: boolean;
+    online: boolean;
+    pendingCount: number;
+    syncing: boolean;
+    onSync: () => void;
+    onSaved: () => void;
     onDeleteObservation: (observationId: string) => void;
-    onUploadPhoto: (type: 'area', caption: string, file: File, areaId: string) => Promise<boolean>;
     onDeletePhoto: (photoId: string) => void;
     onSetMainPhoto: (photoId: string, isMain: boolean) => void;
 };
 
+const priorityLabels = { leve: 'Baja', media: 'Media', alta: 'Grave', critica: 'Crítica' };
+const emptySelection = (areaId: string): ObservationCaptureDraft => ({ areaId, description: '', file: null });
+
 export const ModuleObservaciones = memo(({
-    accountId, inspectionId,
-    areas,
-    observations,
-    photos,
-    busyAction,
-    canEdit,
-    onDeleteObservation,
-    onUploadPhoto,
-    onDeletePhoto,
-    onSetMainPhoto,
-}: ModuleObservacionesProps) => {
-    const draft = useFieldDraft<{ areaId: string; description: string; file: File | null }>(accountId, inspectionId, 'inspection', 'area-capture');
-    const selectedAreaId = draft.value?.areaId;
-    const description = draft.value?.description ?? '';
-    const file = draft.value?.file ?? null;
-    const [preview, setPreview] = useState<{ file: File; url: string } | null>(null);
-    const previewUrl = preview?.file === file ? preview?.url : undefined;
+    accountId, inspectionId, areas, observations, photos, canEdit, online, pendingCount, syncing,
+    onSync, onSaved, onDeleteObservation, onDeletePhoto, onSetMainPhoto,
+}: Props) => {
+    const draft = useFieldDraft<ObservationCaptureDraft>(accountId, inspectionId, 'inspection', 'area-capture');
+    const current = draft.value;
+    const savedAreaId = current?.areaId;
+    const [areaAlias, setAreaAlias] = useState<{ local: string; server: string } | null>(null);
+    const [saving, setSaving] = useState(false);
+    const [feedback, setFeedback] = useState('');
+    const submitting = useRef(false);
+    const areaId = areaAlias && areaAlias.local === savedAreaId ? areaAlias.server : savedAreaId;
+    const area = areas.find(item => item.id === areaId);
+    const editing = Boolean(current && (current.editor || current.file || current.description.trim()));
+    const areaPhotos = photos.filter(photo => photo.areaId === areaId);
+    const areaObservations = observations.filter(observation => observation.areaId === areaId);
+
     useEffect(() => {
-        if (!file) return;
+        if (!savedAreaId?.startsWith('local-') || areas.some(item => item.id === savedAreaId)) return;
         let active = true;
-        const url = URL.createObjectURL(file);
-        queueMicrotask(() => { if (active) setPreview({ file, url }); });
-        return () => { active = false; URL.revokeObjectURL(url); };
-    }, [file]);
-    const setSelectedAreaId = (areaId: string | null) => {
-        if (file && !areaId && !window.confirm('¿Descartar la foto que todavía no adjuntaste?')) return;
-        void draft.setValue(areaId ? { areaId, description: '', file: null } : null);
-    };
-    const setDescription = (value: string) => {
-        void draft.setValue(previous => previous ? { ...previous, description: value } : null);
-    };
-    const setFile = (value: File | null) => {
-        void draft.setValue(previous => previous ? { ...previous, file: value } : null);
-    };
-    const cameraInputRef = useRef<HTMLInputElement>(null);
-    const galleryInputRef = useRef<HTMLInputElement>(null);
+        void getServerIdForLocalId(accountId, savedAreaId).then(server => {
+            if (active && server) setAreaAlias({ local: savedAreaId, server });
+        }).catch(() => undefined);
+        return () => { active = false; };
+    }, [accountId, areas, savedAreaId]);
 
-    const selectedArea = areas.find((a) => a.id === selectedAreaId);
-    const areaObservations = observations.filter((o) => o.areaId === selectedAreaId);
-    const areaPhotos = photos.filter((p) => p.areaId === selectedAreaId);
-
-    const handleSubmitPhoto = async (e: FormEvent<HTMLFormElement>) => {
-        e.preventDefault();
-        if (!selectedAreaId || !file) return;
-        const current = draft.value;
-        if (!(await onUploadPhoto('area', description.trim() || 'Evidencia fotográfica', file, selectedAreaId))) return;
-        if (current) await draft.clearIfCurrent(current);
+    const openEditor = (observation?: InspectionObservation) => {
+        if (!draft.ready || !canEdit || !area || submitting.current) return;
+        setFeedback('');
+        void draft.setValue(newObservationCapture(area.id, observation));
     };
 
-    const handleCapture = (source: 'camera' | 'gallery') => {
-        if (source === 'camera') {
-            cameraInputRef.current?.click();
-        } else {
-            galleryInputRef.current?.click();
+    const closeEditor = () => {
+        if (submitting.current || !areaId || !current) return;
+        const changed = current.file || current.description !== (current.observation?.description || '')
+            || (current.observation && current.priority !== current.observation.severity);
+        if (changed && !window.confirm('¿Salir del editor? Los cambios no grabados de este borrador se descartarán.')) return;
+        void draft.replaceIfCurrent(current, emptySelection(areaId));
+    };
+
+    const save = async (event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        if (!inspectionId || !area || !current || submitting.current || !canEdit) return;
+        submitting.current = true;
+        setSaving(true);
+        try {
+            if (!await draft.flush()) throw new Error('No se pudo guardar el borrador. El original sigue disponible para recuperar.');
+            const selection = await saveObservationCapture(accountId, inspectionId, area.id, current);
+            draft.adoptCommitted(current, selection);
+            onSaved();
+            setFeedback(current.file ? 'Foto guardada en esta área.' : 'Observación guardada en esta área.');
+        } catch (error) {
+            toast.error(error instanceof Error ? error.message : 'No se pudo grabar. El borrador sigue en este equipo.');
+        } finally {
+            submitting.current = false;
+            setSaving(false);
         }
     };
 
-    const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-        const selectedFile = e.target.files?.[0];
-        e.target.value = '';
-        if (selectedFile && (!file || window.confirm('¿Reemplazar la foto del borrador?'))) {
-            setFile(selectedFile);
-        }
-    };
+    const draftError = draft.status === 'error' && (
+        <div role="alert" className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
+            <p>No se pudo guardar el borrador en este equipo.</p>
+            <button type="button" className="btn btn-secondary min-h-10" onClick={() => void draft.retry()}>Reintentar guardar borrador</button>
+        </div>
+    );
 
-    if (!selectedAreaId) {
-        return (
-            <div className="space-y-2">
-                {areas.length === 0 ? (
-                    <div className="rounded-2xl border border-dashed border-gray-300 bg-gray-50 p-6 text-center dark:border-gray-600 dark:bg-gray-900/40">
-                        <CustomIcon name="rooms" size="md" tone="mist" />
-                        <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">
-                            Crea áreas primero para agregar observaciones.
-                        </p>
-                    </div>
-                ) : (
-                    areas.map((area) => {
-                        const photoCount = photos.filter((p) => p.areaId === area.id).length;
-                        return (
-                            <button
-                                key={area.id}
-                                type="button"
-                                disabled={!draft.ready}
-                                onClick={() => setSelectedAreaId(area.id)}
-                                className="flex w-full items-center gap-3 rounded-2xl border border-gray-200 px-3 py-3 text-left transition-colors hover:bg-gray-50 dark:border-gray-700 dark:hover:bg-gray-800/80"
-                            >
-                                <CustomIcon name="rooms" size="xs" tone="mist" />
-                                <div className="min-w-0 flex-1">
-                                    <p className="truncate text-sm font-semibold text-gray-900 dark:text-white">{area.name}</p>
-                                    <p className="text-[11px] text-gray-400">{photoCount} foto{photoCount !== 1 ? 's' : ''}</p>
-                                </div>
-                                <CustomIcon name="arrow-right" size="xs" tone="mist" />
-                            </button>
-                        );
-                    })
-                )}
-            </div>
-        );
+    if (!areaId || !area) return (
+        <div className="space-y-2">
+            {draftError}
+            {areaId && editing && (
+                <div className="space-y-2 rounded-xl border border-amber-300 p-3 text-sm">
+                    <p>Hay un borrador de un área que todavía no está disponible. No lo reemplaces sin conservar una copia.</p>
+                    {current?.file && <button type="button" className="btn btn-secondary min-h-10"
+                        onClick={() => current.file && downloadPhotoCopy(current.file, current.file.name)}>Guardar original</button>}
+                    <button type="button" className="btn btn-secondary min-h-10" onClick={() => {
+                        if (window.confirm('¿Descartar este borrador? Guarda una copia de la foto antes de continuar.')) void draft.clearIfCurrent(current);
+                    }}>Descartar borrador</button>
+                </div>
+            )}
+            {!draft.ready && <p role="status" className="p-3 text-sm">Recuperando el borrador de observaciones…</p>}
+            {areas.length === 0 && <p className="rounded-xl border border-dashed p-4 text-sm text-slate-500">Crea un área para registrar fotos y observaciones.</p>}
+            {areas.map(item => (
+                <button key={item.id} type="button" disabled={!draft.ready || Boolean(areaId && editing)}
+                    onClick={() => { setFeedback(''); void draft.setValue(emptySelection(item.id)); }}
+                    className="flex min-h-14 w-full items-center gap-3 rounded-xl border border-slate-200 p-3 text-left hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800">
+                    <CustomIcon name="rooms" size="xs" tone="blue" />
+                    <span className="flex-1 truncate font-semibold">{item.name}</span>
+                    <CustomIcon name="arrow-right" size="xs" tone="mist" />
+                </button>
+            ))}
+        </div>
+    );
+
+    if (editing && current && canEdit) {
+        const savedPhotos = current.observation ? areaPhotos.filter(photo => photo.observationId === current.observation?.id) : [];
+        return <div className="space-y-2">
+            {draftError}
+            <ObservationCaptureEditor accountId={accountId} areaName={area.name} draft={current} saving={saving}
+                storedPreview={(savedPhotos.find(photo => photo.isMain) ?? savedPhotos[0])?.url}
+                online={online} pendingCount={pendingCount} syncing={syncing} onSync={onSync}
+                onClose={closeEditor} onSave={save} onChange={transform => {
+                    if (!submitting.current) void draft.setValue(previous => previous ? transform({
+                        ...previous, mutationId: previous.mutationId ?? createLocalId('local-observation'),
+                        editRevision: createLocalId('capture-edit'),
+                    }) : null);
+                }} />
+        </div>;
     }
+
+    const downloadOriginal = async (photo: InspectionPhoto) => {
+        if (!inspectionId) return;
+        try {
+            const pending = (await getPendingQueueItems(accountId, inspectionId)).find(item =>
+                item.entityType === 'photo' && item.action === 'create' && item.clientId === (photo.clientId || photo.id));
+            if (pending?.entityType === 'photo' && pending.action === 'create' && pending.originalFile) {
+                downloadPhotoCopy(pending.originalFile, pending.originalFile.name || 'evidencia-original');
+                return;
+            }
+            if (!online) {
+                toast.error('Conéctate para descargar el original archivado.');
+                return;
+            }
+            const blob = await inspectionService.downloadExecutionPhotoOriginal(inspectionId, photo.id);
+            downloadPhotoCopy(blob, `evidencia-original.${photo.originalFormat || 'bin'}`);
+        } catch {
+            toast.error('No se pudo descargar el original. Verifica la conexión o el estado de sincronización.');
+        }
+    };
+
+    const photoTile = (photo: InspectionPhoto) => (
+        <li key={photo.id} className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
+            {photo.url ? <img src={photo.url} alt={photo.caption || 'Evidencia del área'} loading="lazy" decoding="async" className="aspect-[4/3] w-full object-cover" />
+                : <p className="p-2 text-xs">Foto aún no disponible en este equipo.</p>}
+            <div className="space-y-1 px-2 py-2 text-xs">
+                {photo.caption && <p className="break-words">{photo.caption}</p>}
+                {photo.isMain && <p className="font-semibold text-amber-800 dark:text-amber-200">★ Principal</p>}
+                {photo.hasOriginal && <button type="button" className="min-h-10 font-semibold text-blue-700 dark:text-blue-300"
+                    onClick={() => void downloadOriginal(photo)}>Descargar original</button>}
+                {canEdit && <div className="flex flex-wrap gap-x-2">
+                    {!photo.isMain && <button type="button" className="min-h-10 font-semibold text-blue-700 dark:text-blue-300"
+                        onClick={() => onSetMainPhoto(photo.id, true)}>Hacer principal</button>}
+                    <button type="button" className="min-h-10 font-semibold text-rose-700 dark:text-rose-300"
+                        onClick={() => onDeletePhoto(photo.id)}>Quitar foto</button>
+                </div>}
+            </div>
+        </li>
+    );
 
     return (
         <div className="space-y-4">
-            <button
-                type="button"
-                onClick={() => setSelectedAreaId(null)}
-                className="flex items-center gap-2 text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400"
-            >
-                <CustomIcon name="arrow-left" size="xs" tone="blue" />
-                Volver a áreas
-            </button>
-
-            <div className="flex items-center gap-2">
-                <CustomIcon name="rooms" size="sm" tone="cream" />
-                <h3 className="font-bold text-gray-900 dark:text-white">{selectedArea?.name}</h3>
+            {draftError}
+            <button type="button" className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-blue-700 dark:text-blue-300"
+                onClick={() => {
+                    if (editing && !window.confirm('¿Volver a las áreas y descartar este borrador?')) return;
+                    setFeedback('');
+                    void draft.setValue(null);
+                }}><CustomIcon name="arrow-left" size="xs" tone="blue" /> Volver a áreas</button>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-lg font-bold">{area.name}</h3>
+                {canEdit && <button type="button" className="btn btn-primary min-h-11" onClick={() => openEditor()}>Nueva observación</button>}
             </div>
-
-            {canEdit && (
-                <div className="flex gap-2">
-                    <button
-                        type="button"
-                        onClick={() => handleCapture('camera')}
-                        className="btn btn-secondary flex items-center gap-2 text-sm"
-                    >
-                        <CustomIcon name="camera" size="xs" tone="cream" />
-                        Cámara
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => handleCapture('gallery')}
-                        className="btn btn-secondary flex items-center gap-2 text-sm"
-                    >
-                        <CustomIcon name="image" size="xs" tone="cream" />
-                        Galería
-                    </button>
-                    <input
-                        ref={cameraInputRef}
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        className="hidden"
-                        onChange={handleFileChange}
-                    />
-                    <input
-                        ref={galleryInputRef}
-                        type="file"
-                        accept={photoGalleryAccept}
-                        className="hidden"
-                        onChange={handleFileChange}
-                    />
-                </div>
-            )}
-
-            {file && (
-                <form onSubmit={handleSubmitPhoto} className="space-y-3 rounded-2xl border border-dashed border-primary-300 bg-primary-50/50 p-3 dark:border-primary-700 dark:bg-primary-900/10">
-                    <img src={previewUrl || undefined} alt="Preview" className="h-32 w-full rounded-xl object-cover sm:h-40" />
-                    <AutoResizeTextarea
-                        minHeightClass="!min-h-[220px] sm:!min-h-[260px]"
-                        placeholder="Descripción de la observación (opcional)"
-                        value={description}
-                        onChange={setDescription}
-                    />
-                    <div className="flex gap-2">
-                        <button type="submit" className="btn btn-primary text-sm flex-1" disabled={!file || busyAction === 'photo-area'}>
-                            {busyAction === 'photo-area' ? 'Guardando...' : 'Guardar'}
-                        </button>
-                        <button type="button" onClick={() => { if (window.confirm('¿Descartar la foto del borrador?')) setFile(null); }} className="btn btn-secondary text-sm" disabled={busyAction === 'photo-area'}>
-                            Cancelar
-                        </button>
+            {feedback && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-300">{feedback}</p>}
+            {areaObservations.map(observation => (
+                <article key={observation.id} className="space-y-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <h4 className="font-semibold">{observation.title}</h4>
+                        <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold dark:bg-slate-800">{priorityLabels[observation.severity]}</span>
                     </div>
-                </form>
+                    {observation.description !== observation.title && <p className="whitespace-pre-wrap text-sm">{observation.description}</p>}
+                    <ul className="grid grid-cols-2 gap-2">{areaPhotos.filter(photo => photo.observationId === observation.id).map(photoTile)}</ul>
+                    {canEdit && <div className="flex flex-wrap gap-2">
+                        <button type="button" className="btn btn-secondary min-h-11" onClick={() => openEditor(observation)}>Editar observación</button>
+                        <button type="button" className="min-h-11 px-2 text-sm font-medium text-rose-700 dark:text-rose-300"
+                            onClick={() => onDeleteObservation(observation.id)}>Eliminar observación</button>
+                    </div>}
+                </article>
+            ))}
+            {areaPhotos.some(photo => !photo.observationId) && (
+                <section aria-label="Fotos informativas" className="space-y-2">
+                    <h4 className="text-sm font-semibold">Fotos informativas</h4>
+                    <ul className="grid grid-cols-2 gap-2">{areaPhotos.filter(photo => !photo.observationId).map(photoTile)}</ul>
+                </section>
             )}
-
-            {areaPhotos.length > 0 && (
-                <div className="grid grid-cols-2 gap-2">
-                    {areaPhotos.map((photo) => (
-                        <div key={photo.id} className="relative overflow-hidden rounded-xl border border-gray-200 dark:border-gray-700">
-                            <img src={photo.url || undefined} alt={photo.caption || ''} className="h-24 w-full object-cover" />
-                            {photo.isMain && (
-                                <span className="absolute left-1.5 top-1.5 rounded-full bg-amber-400 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-950 shadow">
-                                    Principal
-                                </span>
-                            )}
-                            <div className="flex items-center justify-between gap-1 px-2 py-1">
-                                <p className="truncate text-[10px] text-gray-500 dark:text-gray-400">{photo.caption || 'Foto'}</p>
-                                {canEdit && (
-                                    <div className="flex shrink-0 items-center gap-1">
-                                        {!photo.isMain && (
-                                            <button
-                                                type="button"
-                                                onClick={() => onSetMainPhoto(photo.id, true)}
-                                                className="text-amber-400 hover:text-amber-600"
-                                                title="Marcar como foto principal"
-                                            >
-                                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                                                </svg>
-                                            </button>
-                                        )}
-                                        <button type="button" onClick={() => onDeletePhoto(photo.id)} className="text-red-400 hover:text-red-600">
-                                            <CustomIcon name="trash" size="xs" tone="rose" />
-                                        </button>
-                                    </div>
-                                )}
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            )}
-
-            {areaObservations.length > 0 && (
-                <div className="space-y-2">
-                    <p className="text-xs font-semibold uppercase tracking-wider text-gray-400 dark:text-gray-500">Observaciones</p>
-                    {areaObservations.map((obs) => (
-                        <div key={obs.id} className="rounded-2xl border border-gray-200 px-3 py-2.5 dark:border-gray-700">
-                            <div className="flex items-start justify-between gap-2">
-                                <p className="text-sm text-gray-700 dark:text-gray-200">{obs.description}</p>
-                                {canEdit && (
-                                    <button type="button" onClick={() => onDeleteObservation(obs.id)} className="shrink-0 text-red-400 hover:text-red-600">
-                                        <CustomIcon name="trash" size="xs" tone="rose" />
-                                    </button>
-                                )}
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            )}
+            {!areaPhotos.length && !areaObservations.length && <p className="text-sm text-slate-500">Todavía no hay evidencias en esta área.</p>}
         </div>
     );
 });

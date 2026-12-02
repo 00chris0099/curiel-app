@@ -165,6 +165,7 @@ async function run() {
     let closeBrowser;
     let prisma;
     let inspectionId;
+    let historicalId;
     let httpsServer;
     const users = [];
     try {
@@ -191,7 +192,9 @@ async function run() {
         const config = require('../src/config');
         const app = require('../src/app');
         httpsServer.on('request', app);
-        closeBrowser = require('../src/services/inspectionReportService').closeSharedBrowser;
+        const reportService = require('../src/services/inspectionReportService');
+        closeBrowser = reportService.closeSharedBrowser;
+        const preparation = require('../src/services/reportPreparation');
         const delivery = require('../src/services/finalReportDelivery');
         console.log('Aceptación: API, base temporal y buzón TLS local iniciados.');
         const runId = randomUUID().slice(0, 8);
@@ -220,28 +223,54 @@ async function run() {
         await addPhoto('edificio', '#3c626b');
         await addPhoto('plano', '#c8af84');
         await addPhoto('area', '#9992a3', { areaId, caption: 'Vista general informativa.' });
-        for (let index = 1; index <= 6; index++) {
-            const severities = ['leve', 'alta', 'media', 'critica', 'leve', 'media'];
+        const longCaption = `${'Registrar el detalle técnico y verificar todo el perímetro antes de sellar. '.repeat(7)}FIN DEL TEXTO DE PRUEBA.`;
+        for (let index = 1; index <= 7; index++) {
+            const severities = ['leve', 'alta', 'media', 'critica', 'leve', 'media', 'leve'];
             const observation = await request(app).post(visit + '/execution/observations').set('Authorization', inspector.auth)
-                .send({ areaId, title: `Hallazgo ficticio ${index}`, description: 'Verificar el acabado.', type: 'acabados', severity: severities[index - 1] }).expect(201);
+                .send({ areaId, title: `Hallazgo ficticio ${index}`, description: index === 3 ? longCaption : 'Verificar el acabado.', type: 'acabados', severity: severities[index - 1] }).expect(201);
             await addPhoto('observacion', '#2233' + String(20 + index), {
                 areaId, observationId: observation.body.data.observation.id, isMain: index === 2,
             });
         }
-        await request(app).post(visit + '/execution/complete').set('Authorization', inspector.auth)
-            .send({ completionId: randomUUID(), generalConclusion: 'Conclusión de aceptación.' }).expect(200);
+        const completionId = randomUUID();
+        const closeInspection = () => request(app).post(visit + '/execution/complete').set('Authorization', inspector.auth)
+            .send({ completionId, generalConclusion: 'Conclusión de aceptación.' }).expect(200);
+        await closeInspection();
+        const status = (auth = inspector.auth) => request(app).get(visit + '/report/preparation').set('Authorization', auth).expect(200);
+        assert.equal((await status()).body.data.status, 'pending');
+        await request(app).post(visit + '/report/reissues').set('Authorization', admin.auth).expect(409);
+        const jobs = prisma.inspecciones.inspectionReportPreparation;
+        // Recuperar un trabajo que quedó en curso al reiniciar, sin volver a enviar el cierre.
+        const abandoned = await jobs.update({ where: { inspectionId }, data: { status: 'processing', attempts: 1, nextAttempt: new Date(0) } });
+        await closeInspection();
+        const retried = await request(app).post(visit + '/report/preparation/retry').set('Authorization', inspector.auth).expect(202);
+        assert.equal(retried.body.data.status, 'processing');
+        assert.deepEqual(await jobs.findUnique({ where: { inspectionId } }), abandoned);
+        assert.equal(abandoned.submissionId, completionId);
+        await Promise.all([preparation.processReportPreparations(), preparation.processReportPreparations()]);
+        const ready = (await status()).body.data;
+        assert.equal(ready.status, 'ready', 'El PDF debe existir antes de abrir la vista previa');
+        const draft = await download(app, visit + '/report', ready.version, inspector.auth, 'application/pdf');
+        assert(draft.subarray(0, 4).equals(Buffer.from('%PDF')));
+        assert.equal((await jobs.findUnique({ where: { inspectionId } })).attempts, 2);
+        assert.equal(await prisma.inspecciones.finalInspectionReport.count(), 0);
+        assert.equal(smtp.messages.filter(message => message.recipients.includes(recipient)).length, 0);
         const preview = await request(app).get(visit + '/report/preview').set('Authorization', admin.auth).expect(200);
         const version = preview.headers['x-report-version'];
         assert.match(version, /^[a-f0-9]{64}$/);
-        assert.equal((preview.text.match(/class="ob"/g) || []).length, 6);
+        assert.equal(version, ready.version);
         const pages = preview.text.split('<section');
         const hero = pages.find(section => section.includes('class="page hero"'));
-        const gallery = pages.find(section => section.includes('class="page gallery"'));
+        const [gallery, galleryExtra, ...additional] = pages.filter(section => section.includes('class="page gallery"'));
         assert(hero?.includes('Hallazgo ficticio 2 · Verificar el acabado.') && hero.includes('class="bg grave">Grave'));
-        assert(gallery && !gallery.includes('Hallazgo ficticio 2'));
-        const order = [4, 3, 6, 1, 5].map(index => gallery.indexOf(`Hallazgo ficticio ${index}`));
-        order.push(gallery.indexOf('Vista general informativa.'));
+        assert(gallery && galleryExtra && !additional.length);
+        assert.equal((gallery.match(/class="ob"/g) || []).length, 6);
+        assert.equal((galleryExtra.match(/class="ob"/g) || []).length, 1);
+        assert(!gallery.includes('Hallazgo ficticio 2') && !galleryExtra.includes('Hallazgo ficticio 2'));
+        assert(galleryExtra.includes('Vista general informativa.'));
+        const order = [4, 3, 6, 1, 5, 7].map(index => gallery.indexOf(`Hallazgo ficticio ${index}`));
         assert(order.every((position, index) => position >= 0 && (!index || position > order[index - 1])));
+        assert(pages.some(section => section.includes('Detalle de los hallazgos') && section.includes('FIN DEL TEXTO DE PRUEBA.')));
         assert(preview.text.includes('data-report-brand="depainspect"'));
         assert(preview.text.includes('aria-label="DEPAINSPECT"'));
         assert(!preview.text.includes('info@tudepacheck.com'));
@@ -251,9 +280,11 @@ async function run() {
         const bearer = admin.auth.slice('Bearer '.length);
         const before = await verifyDeployment({ ...verifierOptions, phase: 'antes' }, { bearer });
         assert.equal(before.version, version);
-        console.log('Aceptación: inspección en revisión y vista previa con seis evidencias.');
+        console.log('Aceptación: PDF automático antes de abrir la vista previa, foto principal y galería 6+1.');
         await request(app).patch(visit + '/status').set('Authorization', admin.auth)
             .send({ status: 'finalizada', notifyClient: true }).expect(200);
+        assert.equal((await status(admin.auth)).body.data.status, 'idle');
+        await request(app).post(visit + '/report/preparation/retry').set('Authorization', admin.auth).expect(409);
         const approved = await request(app).get(visit + '/report/preview').set('Authorization', admin.auth).expect(200);
         assert.equal(approved.headers['x-report-version'], version);
         assert(approved.text.includes('data-report-brand="depainspect"'));
@@ -273,8 +304,60 @@ async function run() {
         const publicDownload = await request(app).get(link.pathname + link.search).expect(200).expect('Content-Type', /application\/pdf/);
         const pdf = await download(app, visit + '/report', version, admin.auth, 'application/pdf');
         const docx = await download(app, visit + '/report/docx', version, admin.auth, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
-        assert(pdf.subarray(0, 4).equals(Buffer.from('%PDF')) && pdf.equals(publicDownload.body));
+        assert(pdf.equals(draft) && pdf.equals(publicDownload.body), 'La aprobación debe archivar y entregar el borrador revisado');
         assert(docx.subarray(0, 2).equals(Buffer.from('PK')));
+
+        const copyList = visit + '/report/reissues';
+        const originalBefore = await prisma.inspecciones.finalInspectionReport.findUnique({ where: { inspectionId } });
+        assert.deepEqual((await request(app).get(copyList).set('Authorization', admin.auth).expect(200)).body.data, { origin: 'archived', copies: [] });
+        await request(app).post(copyList).set('Authorization', inspector.auth).expect(403);
+        await request(app).get(copyList).set('Authorization', inspector.auth).expect(403);
+        const issueCopy = () => request(app).post(copyList).set('Authorization', admin.auth);
+        const issued = await Promise.all([issueCopy(), issueCopy()]);
+        assert.deepEqual(issued.map(response => response.statusCode).sort(), [200, 201]);
+        const copy = issued[0].body.data;
+        assert.equal(copy.sourceVersion, version);
+        assert.notEqual(copy.version, version);
+        assert.deepEqual(issued[1].body.data, copy);
+        const copyUrl = `${copyList}/${copy.version}`;
+        const copyPreview = await request(app).get(copyUrl + '/preview').set('Authorization', admin.auth).expect(200);
+        assert.equal(copyPreview.headers['x-report-version'], copy.version);
+        assert.match(copyPreview.text, /Copia de consulta/);
+        assert.match(copyPreview.text, /No incluye firmas ni sustituye el informe original/);
+        assert(!approved.text.includes('Copia de consulta'));
+        assert(!copyPreview.text.includes('alt="Firma del administrador"'));
+        await request(app).get(copyUrl + '/status').query({ version }).set('Authorization', admin.auth).expect(409);
+        await request(app).get(copyUrl).set('Authorization', inspector.auth).expect(403);
+        await request(app).get(visit + '/report').query({ version: copy.version }).set('Authorization', admin.auth).expect(409);
+        const copyPdf = await download(app, copyUrl, copy.version, admin.auth, 'application/pdf');
+        const copyWord = await download(app, copyUrl + '/docx', copy.version, admin.auth, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        assert(copyPdf.subarray(0, 4).equals(Buffer.from('%PDF')) && !copyPdf.equals(pdf));
+        assert(copyWord.subarray(0, 2).equals(Buffer.from('PK')));
+        assert.deepEqual((await request(app).get(copyList).set('Authorization', admin.auth).expect(200)).body.data.copies, [copy]);
+        await delivery.processFinalReports();
+        assert.deepEqual(await prisma.inspecciones.finalInspectionReport.findUnique({ where: { inspectionId } }), originalBefore);
+        assert.equal(smtp.messages.filter(message => message.recipients.includes(recipient)).length, 1);
+        assert(pdf.equals((await request(app).get(link.pathname + link.search).expect(200)).body));
+
+        const historical = await request(app).post(base).set('Authorization', admin.auth).send({
+            projectName: 'Archivo histórico de aceptación', clientName: 'Cliente ficticio histórico',
+            address: 'Av. de prueba 150', inspectionType: 'general', scheduledDate: new Date(Date.now() + 86400000).toISOString(),
+            inspectorId: inspector.id,
+        }).expect(201);
+        historicalId = historical.body.data.id;
+        // Simula una inspección importada de antes del archivo de versiones aprobadas.
+        await prisma.inspecciones.inspection.update({ where: { id: historicalId }, data: { status: 'finalizada', completedDate: new Date() } });
+        const historicalCopies = `${base}/${historicalId}/report/reissues`;
+        const rebuilt = await request(app).post(historicalCopies).set('Authorization', admin.auth).expect(201);
+        assert.equal(rebuilt.body.data.sourceVersion, null);
+        await request(app).get(historicalCopies + '/' + copy.version + '/preview').set('Authorization', admin.auth).expect(404);
+        const rebuiltUrl = `${historicalCopies}/${rebuilt.body.data.version}`;
+        const rebuiltPreview = await request(app).get(rebuiltUrl + '/preview').set('Authorization', admin.auth).expect(200);
+        assert.match(rebuiltPreview.text, /Reconstruida con los datos registrados/);
+        assert.match(rebuiltPreview.text, /No acredita aprobación, firma ni entrega/);
+        assert.equal(await prisma.inspecciones.finalInspectionReport.count({ where: { inspectionId: historicalId } }), 0);
+        const rebuiltPdf = await download(app, rebuiltUrl, rebuilt.body.data.version, admin.auth, 'application/pdf');
+
         await request(app).get(link.pathname + '?token=invalido').expect(404);
         await prisma.inspecciones.finalInspectionReport.update({ where: { inspectionId }, data: { linkExpires: new Date(0) } });
         await request(app).get(link.pathname + link.search).expect(404);
@@ -282,15 +365,20 @@ async function run() {
             await fs.mkdir(output, { recursive: true });
             await fs.writeFile(path.join(output, 'informe-aceptacion.pdf'), pdf);
             await fs.writeFile(path.join(output, 'informe-aceptacion.docx'), docx);
+            await fs.writeFile(path.join(output, 'copia-depainspect.pdf'), copyPdf);
+            await fs.writeFile(path.join(output, 'copia-depainspect.docx'), copyWord);
+            await fs.writeFile(path.join(output, 'copia-historica-reconstruida.pdf'), rebuiltPdf);
         }
         console.log('Aceptación: verificador HTTPS antes y después de aprobar; PDF y Word descargados; un correo local y enlaces verificados.');
+        console.log('Aceptación: copias históricas aisladas, solicitudes concurrentes sin duplicados y enlace aprobado intacto.');
     } finally {
         try {
             await closeBrowser?.();
-            if (inspectionId) {
-                await prisma.media.photo.deleteMany({ where: { inspectionId } });
-                await prisma.inspecciones.finalInspectionReport.deleteMany({ where: { inspectionId } });
-                await prisma.inspecciones.inspection.deleteMany({ where: { id: inspectionId } });
+            for (const id of [inspectionId, historicalId].filter(Boolean)) {
+                await prisma.media.photo.deleteMany({ where: { inspectionId: id } });
+                await prisma.inspecciones.inspectionReportReissue.deleteMany({ where: { inspectionId: id } });
+                await prisma.inspecciones.finalInspectionReport.deleteMany({ where: { inspectionId: id } });
+                await prisma.inspecciones.inspection.deleteMany({ where: { id } });
             }
             if (users.length) await prisma.auth.user.deleteMany({ where: { id: { in: users } } });
         } finally {

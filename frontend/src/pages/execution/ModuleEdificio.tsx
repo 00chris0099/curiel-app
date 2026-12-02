@@ -36,12 +36,13 @@ export const ModuleEdificio = memo(({
     const edificioPhotos = photos.filter((p) => p.type === 'edificio');
     const mainPhoto = edificioPhotos[0] || null;
 
-    const attach = async (selected: { caption: string; file: File }) => {
+    const attach = async (selected: { caption: string; file: File }, persistFirst = false) => {
         if (attaching.current) return;
         attaching.current = true;
         setIsAttaching(true);
         try {
-            const current = draft.value;
+            const current = persistFirst ? selected : draft.value;
+            if (persistFirst && !await draft.setValue(selected)) return;
             if (await onUploadPhoto('edificio', selected.caption, selected.file) && current) await draft.clearIfCurrent(current);
         } finally {
             attaching.current = false;
@@ -52,7 +53,7 @@ export const ModuleEdificio = memo(({
     const handleFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
         const file = e.target.files?.[0];
         e.target.value = '';
-        if (file && draft.ready && canEdit && !draft.value?.file) void attach({ caption, file });
+        if (file && draft.ready && canEdit && !draft.value?.file) void attach({ caption, file }, true);
     };
 
     const handleDelete = async (photoId: string) => {
@@ -112,9 +113,9 @@ export const ModuleEdificio = memo(({
                             <span>Foto sin adjuntar: {draft.value.file.name}</span>
                             <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
                                 if (draft.value?.file) void attach({ caption, file: draft.value.file });
-                            }}>Reintentar guardar foto</button>
+                            }}>Guardar foto</button>
                             <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
-                                if (window.confirm('¿Descartar la foto que todavía no adjuntaste?')) void draft.setValue({ caption });
+                                if (window.confirm('¿Descartar la foto y su descripción sin adjuntar?')) void draft.setValue(null);
                             }}>Descartar borrador de foto</button>
                         </div>
                     )}
@@ -126,6 +127,11 @@ export const ModuleEdificio = memo(({
                         disabled={!draft.ready || Boolean(draft.value?.file) || isAttaching}
                         onChange={(e) => { void draft.setValue({ caption: e.target.value }); }}
                     />
+                    {caption.trim() && !draft.value?.file && !isAttaching && (
+                        <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
+                            if (window.confirm('¿Quitar la descripción que no tiene foto?')) void draft.setValue(null);
+                        }}>Quitar descripción sin foto</button>
+                    )}
 
                     {/* Hidden inputs */}
                     <input

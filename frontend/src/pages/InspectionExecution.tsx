@@ -6,6 +6,7 @@ import { Loader } from '../components/Loader';
 import { type CustomIconName } from '../components/CustomIcon';
 import ConnectionStatus from '../components/ConnectionStatus';
 import OfflineConflictControl from '../components/OfflineConflictControl';
+import { ReportPreparationStatus } from '../components/inspections/ReportPreparationStatus';
 import { useOfflineSync } from '../hooks/useOfflineSync';
 import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
 import { fieldsChanged, photoFields } from '../utils/offlineEdits';
@@ -13,7 +14,7 @@ import { getManualOnline } from '../hooks/useOnlineStatus';
 import inspectionService from '../services/inspection.service';
 import { loadFieldExecution } from '../services/fieldExecution.service';
 import { saveFieldCapture } from '../services/fieldCapture.service';
-import { downloadPhotoCopy } from '../utils/unsavedPhotos';
+import { downloadPhotoCopy, hasUnsavedPhotos } from '../utils/unsavedPhotos';
 import syncService from '../services/sync.service';
 import { useAuthStore } from '../store/authStore';
 import { useConfirmDialog } from '../components/common/useConfirmDialog';
@@ -26,6 +27,7 @@ import type {
 } from '../types';
 import {
     canApproveInspectionReport,
+    canGenerateInspectionReport,
     canManageExecutionContent,
     canSendExecutionToReview,
 } from '../utils/inspectionPermissions';
@@ -34,13 +36,18 @@ import {
     addSyncQueueItem,
     createLocalId,
     getExecutionDraft,
+    getExecutionWorkspace,
+    getFieldDraft,
+    getInspectionDraftIssues,
     getOfflinePhotoPreviews,
     prepareOfflinePhotos,
     saveExecutionDraft,
+    saveFieldDraft,
     clearExecutionDraft,
     mergeExecutionWithQueue,
     isCompletionItem,
     type OfflineSyncItem,
+    type InspectionDraftIssue,
 } from '../utils/offlineDb';
 import {
     defaultAreaDefinitions,
@@ -58,6 +65,15 @@ import { ModuleObsMetrica } from './execution/ModuleObsMetrica';
 import { ModuleObservaciones } from './execution/ModuleObservaciones';
 import { ModuleConsideraciones } from './execution/ModuleConsideraciones';
 
+type CompletionBlocker = {
+    key: string;
+    title: string;
+    hint: string;
+    action?: string;
+    open?: () => void;
+    discard?: () => void;
+};
+
 export const InspectionExecution = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
@@ -74,6 +90,10 @@ export const InspectionExecution = () => {
     const [isLoading, setIsLoading] = useState(true);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [busyAction, setBusyAction] = useState<string | null>(null);
+    const [activeModule, setActiveModule] = useState<string | null>(null);
+    const [completionBlockers, setCompletionBlockers] = useState<CompletionBlocker[]>([]);
+    const checkingCompletion = useRef(false);
+    const completionPanel = useRef<HTMLElement>(null);
     const [summaryDraft, setSummaryDraft] = useState<SummaryFormState | null>(null);
     const [metricDraft, setMetricDraft] = useState<string | null>(null);
     const [draftExpected, setDraftExpected] = useState<UpdateInspectionExecutionSummaryDto['expected']>();
@@ -386,49 +406,127 @@ export const InspectionExecution = () => {
         });
     };
 
-    const handleCompleteInspection = async () => {
-        if (!id) return;
+    const recoveryFor = (draft: InspectionDraftIssue): CompletionBlocker => {
+        const area = areas.find(item => item.id === draft.subject);
+        if (id && !area && draft.field === 'photo-caption') return {
+            key: `${draft.subject}:${draft.field}`,
+            title: 'Borrador de un área que ya no está en la inspección',
+            hint: draft.hasPhoto ? 'Descarga el original para adjuntarlo en otra área antes de retirar el borrador.'
+                : 'Puedes retirar esta descripción si ya no pertenece a ningún área.',
+            action: 'Descargar original',
+            open: draft.hasPhoto ? () => {
+                void getFieldDraft<{ file?: File }>(accountId, id, draft.subject, draft.field).then(saved => {
+                    if (saved?.file) downloadPhotoCopy(saved.file, saved.file.name || 'evidencia');
+                    else toast.error('No se encontró el archivo original en este equipo.');
+                }).catch(() => toast.error('No se pudo leer el archivo original de este equipo.'));
+            } : undefined,
+            discard: () => {
+                void (async () => {
+                    if (!await confirm({
+                        title: '¿Quitar el borrador del área?',
+                        message: draft.hasPhoto ? 'Confirma que ya conservaste una copia. Al quitar este borrador se puede perder el original.'
+                            : 'Se eliminará la descripción que quedó sin adjuntar.',
+                        confirmText: 'Quitar borrador', cancelText: 'Cancelar', variant: 'danger',
+                    })) return;
+                    await saveFieldDraft(accountId, id, draft.subject, draft.field, null);
+                    await checkCompletion();
+                })().catch(() => toast.error('No se pudo quitar el borrador.'));
+            },
+        };
+        const module = draft.field === 'caption-edificio' ? 'edificio' : draft.field === 'caption-plano' ? 'plano'
+            : draft.field === 'area-capture' ? 'observaciones' : 'areas';
+        const location = area?.name ?? (module === 'edificio' ? 'Edificio' : module === 'plano' ? 'Foto Plano'
+            : module === 'observaciones' ? 'Observaciones' : 'Áreas');
+        return {
+            key: `${draft.subject}:${draft.field}`,
+            title: `${location} · ${draft.hasPhoto ? 'Foto sin adjuntar' : draft.label === 'notas de fotos' ? 'Descripción sin foto' : draft.label}`,
+            hint: draft.hasPhoto ? 'Abre el borrador y pulsa «Guardar foto». No necesitas conexión.'
+                : draft.label === 'notas de fotos' ? 'Adjunta una foto o quita la descripción si ya no la necesitas.'
+                    : 'Abre el borrador y guarda el cambio antes de terminar.',
+            action: 'Abrir borrador',
+            open: () => {
+                if (id && area && draft.field !== 'area-capture' && ['photo-caption', 'area', 'observation'].includes(draft.field)) {
+                    const focus = draft.field === 'photo-caption' ? '#fotos-del-area' : draft.field === 'observation' ? '#observaciones-del-area' : '';
+                    navigate(`/inspections/${id}/execute/areas/${area.id}${focus}`);
+                } else setActiveModule(module);
+            },
+        };
+    };
 
-        const hasEdificio = photos.some((p) => p.type === 'edificio');
-        const hasPlano = photos.some((p) => p.type === 'plano');
-        if (!hasEdificio || !hasPlano) {
-            const faltantes = [];
-            if (!hasEdificio) faltantes.push('foto del edificio');
-            if (!hasPlano) faltantes.push('plano del departamento');
-            toast.error(`Debes subir: ${faltantes.join(' y ')}`);
-            return;
+    const checkCompletion = async () => {
+        if (!id) return false;
+        const drafts = await getInspectionDraftIssues(accountId, id);
+        const blockers = drafts.map(recoveryFor);
+        if (hasUnsavedPhotos(accountId, id)) blockers.unshift({
+            key: 'recovery', title: 'Captura todavía sin guardar',
+            hint: 'Si sigue procesándose, espera unos segundos. Si hubo un error, reintenta desde el aviso de recuperación o conserva el original.',
+            action: 'Ver recuperación',
+            open: () => {
+                const recovery = document.getElementById('fotos-por-recuperar');
+                if (recovery) recovery.scrollIntoView({ block: 'center' });
+                else toast('La captura todavía se está guardando. Espera y vuelve a comprobar.');
+            },
+        });
+        let requiredPhotos = sourcePhotos;
+        if (!['edificio', 'plano'].every(type => requiredPhotos.some(photo => photo.type === type))) {
+            const workspace = await getExecutionWorkspace(accountId, id);
+            if (workspace.snapshot) requiredPhotos = mergeExecutionWithQueue(workspace.snapshot.data, workspace.queue).photos;
         }
-
-        const confirmed = await confirm({
-            title: 'Finalizar Inspección',
-            message: '¿Deseas finalizar esta inspección y enviarla a revisión?',
-            confirmText: 'Sí, finalizar',
-            cancelText: 'Cancelar',
-            variant: 'info'
-        });
-        if (!confirmed) return;
-
-        await withBusyAction('complete-inspection', async () => {
-            const reportStatus = canApproveReport && summaryForm.reportStatus === 'aprobado'
-                ? 'aprobado'
-                : 'listo_para_revision';
-            await queueMutation({
-                inspectionId: id,
-                entityType: 'completion',
-                action: 'upsert',
-                data: {
-                    completionId: crypto.randomUUID(),
-                    reportStatus,
-                    expected: draftExpected,
-                    ...(summaryDraft ? {
-                        generalConclusion: summaryForm.generalConclusion.trim() || null,
-                        finalRecommendations: summaryForm.finalRecommendations.trim() || null,
-                    } : {}),
-                    ...(metricDraft !== null ? { metricNotes: metricDraft.trim() || null } : {}),
-                },
+        for (const [type, title] of [['edificio', 'Foto del edificio'], ['plano', 'Foto del plano']] as const) {
+            if (requiredPhotos.some(photo => photo.type === type) || drafts.some(draft => draft.field === 'caption-' + type)) continue;
+            blockers.push({
+                key: type, title: `Falta: ${title}`, hint: 'Toma la foto o elige una desde la galería.',
+                action: 'Abrir ' + title.toLowerCase(), open: () => setActiveModule(type),
             });
-            toast.success('Solicitud guardada. Se enviará cuando el servidor confirme todos los cambios.');
+        }
+        setCompletionBlockers(blockers);
+        if (blockers.length) requestAnimationFrame(() => {
+            completionPanel.current?.focus({ preventScroll: true });
+            completionPanel.current?.scrollIntoView({ block: 'nearest' });
         });
+        return blockers.length === 0;
+    };
+
+    const handleCompleteInspection = async () => {
+        if (!id || checkingCompletion.current || submitting.current) return;
+        checkingCompletion.current = true;
+        try {
+            if (!await checkCompletion()) return;
+            const confirmed = await confirm({
+                title: 'Finalizar Inspección',
+                message: '¿Deseas finalizar esta inspección y enviarla a revisión?',
+                confirmText: 'Sí, finalizar',
+                cancelText: 'Cancelar',
+                variant: 'info'
+            });
+            if (!confirmed || !await checkCompletion()) return;
+
+            await withBusyAction('complete-inspection', async () => {
+                const reportStatus = canApproveReport && summaryForm.reportStatus === 'aprobado'
+                    ? 'aprobado'
+                    : 'listo_para_revision';
+                await queueMutation({
+                    inspectionId: id,
+                    entityType: 'completion',
+                    action: 'upsert',
+                    data: {
+                        completionId: crypto.randomUUID(),
+                        reportStatus,
+                        expected: draftExpected,
+                        ...(summaryDraft ? {
+                            generalConclusion: summaryForm.generalConclusion.trim() || null,
+                            finalRecommendations: summaryForm.finalRecommendations.trim() || null,
+                        } : {}),
+                        ...(metricDraft !== null ? { metricNotes: metricDraft.trim() || null } : {}),
+                    },
+                });
+                toast.success('Cierre guardado. El PDF se preparará al sincronizar la inspección.');
+            });
+        } catch {
+            toast.error('No se pudo comprobar qué falta guardar. Reintenta antes de cerrar la inspección.');
+        } finally {
+            checkingCompletion.current = false;
+        }
     };
 
     const confirmDelete = (subject: string) => confirm({
@@ -536,6 +634,29 @@ export const InspectionExecution = () => {
     return (
         <div className="flex min-h-[calc(100vh-8rem)] flex-col pb-24 lg:pb-10">
             <ConfirmDialog />
+            {completionBlockers.length > 0 && (
+                <section ref={completionPanel} tabIndex={-1} aria-labelledby="completion-blockers-title"
+                    className="card mb-3 space-y-3 border border-amber-300 px-4 py-4 dark:border-amber-700">
+                    <h2 id="completion-blockers-title" className="font-semibold">Antes de terminar</h2>
+                    <ul className="divide-y divide-gray-200 dark:divide-gray-700">
+                        {completionBlockers.map(blocker => (
+                            <li key={blocker.key} className="flex flex-wrap items-center justify-between gap-2 py-2 text-sm">
+                                <div><p className="font-semibold">{blocker.title}</p><p>{blocker.hint}</p></div>
+                                <div className="flex flex-wrap gap-2">
+                                    {blocker.open && <button type="button" className="btn btn-secondary min-h-11" onClick={blocker.open}>{blocker.action}</button>}
+                                    {blocker.discard && <button type="button" className="btn btn-secondary min-h-11" onClick={blocker.discard}>Quitar borrador</button>}
+                                </div>
+                            </li>
+                        ))}
+                    </ul>
+                    <button type="button" className="btn btn-secondary min-h-11" onClick={() => void handleCompleteInspection()}>Volver a comprobar</button>
+                </section>
+            )}
+            {id && inspection.status === 'lista_revision' && !pendingCompletion && canGenerateInspectionReport(inspection, user || null) && (
+                <div className="mb-3">
+                    <ReportPreparationStatus key={draftScope} inspectionId={id} online={isOnline} />
+                </div>
+            )}
             {sourcePhotos.length > 0 && (
                 <div className="mb-3 flex items-center justify-between gap-2 text-sm">
                     {isOnline ? (
@@ -563,7 +684,7 @@ export const InspectionExecution = () => {
                 <div className="card mb-3 space-y-2 px-4 py-3 text-sm" role="status">
                     {pendingCompletion && (
                         <div className="flex items-center justify-between gap-3">
-                            <span>Envío guardado en este equipo. Se confirmará al sincronizar toda la evidencia.</span>
+                            <span>Cierre guardado en este equipo. El PDF se preparará cuando se sincronice toda la evidencia.</span>
                             <button type="button" className="btn btn-secondary" disabled={isSyncing}
                                 onClick={() => handleDiscardChange(pendingCompletion)}>Cancelar envío</button>
                         </div>
@@ -576,6 +697,10 @@ export const InspectionExecution = () => {
                                     <OfflineConflictControl accountId={accountId} item={item} />
                                     {item.entityType === 'photo' && item.action === 'create' && item.file &&
                                         <button type="button" className="btn btn-secondary" onClick={() => downloadPhotoCopy(item.file!, item.fileName || 'foto')}>Guardar una copia</button>}
+                                    {item.entityType === 'photo' && item.action === 'create' && item.originalFile &&
+                                        <button type="button" className="btn btn-secondary" onClick={() => {
+                                            if (item.originalFile) downloadPhotoCopy(item.originalFile, item.originalFile.name || 'evidencia-original');
+                                        }}>Guardar original</button>}
                                     <button type="button" className="btn btn-secondary" disabled={isSyncing}
                                     onClick={() => handleDiscardChange(item)}>Descartar cambio</button>
                                 </div>
@@ -586,7 +711,7 @@ export const InspectionExecution = () => {
             )}
             {/* 6 Modules Grid */}
             <div className="mt-4 flex-1">
-                <ModuleGrid modules={moduleDefinitions}>
+                <ModuleGrid modules={moduleDefinitions} activeModule={activeModule} onActiveModuleChange={setActiveModule}>
                     <ModuleEdificio
                         accountId={accountId} inspectionId={id}
                         photos={photos}
@@ -637,10 +762,11 @@ export const InspectionExecution = () => {
                         areas={areas}
                         observations={observations}
                         photos={photos}
-                        busyAction={busyAction}
                         canEdit={canEditExecutionContent}
+                        online={isOnline} pendingCount={pendingCount} syncing={isSyncing}
+                        onSync={() => void syncNow()}
+                        onSaved={() => void loadExecution(false, true)}
                         onDeleteObservation={handleDeleteObservation}
-                        onUploadPhoto={handleUploadPhoto}
                         onDeletePhoto={handleDeletePhoto}
                         onSetMainPhoto={handleSetMainPhoto}
                     />

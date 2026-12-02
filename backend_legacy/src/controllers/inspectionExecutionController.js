@@ -1,6 +1,7 @@
 const inspectionExecutionService = require('../services/inspectionExecutionService');
 const { asyncHandler, AppError } = require('../middlewares/errorHandler');
 const { createAuditLog } = require('../middlewares/auditLog');
+const config = require('../config');
 const {
     areaCreateSchema,
     areaUpdateSchema,
@@ -163,18 +164,25 @@ const deleteObservation = asyncHandler(async (req, res) => {
 });
 
 const createPhoto = asyncHandler(async (req, res) => {
-    if (!req.file && !req.body?.url) {
+    const file = req.files?.photo?.[0];
+    const original = req.files?.original?.[0];
+    if (!file && !req.body?.url) {
         throw new AppError('No se recibió archivo', 400, 'NO_FILE');
+    }
+    if (original && !file) throw new AppError('Adjunta también la versión visible de la foto', 400, 'PHOTO_DERIVATIVE_REQUIRED');
+    if (file?.size > (config.upload?.maxFileSize || 10 * 1024 * 1024)) {
+        throw new AppError('La versión visible excede el tamaño permitido', 413, 'FILE_TOO_LARGE');
     }
 
     const payload = validateExecutionPayload(photoCreateSchema, req.body);
     const result = await inspectionExecutionService.createPhoto(
         req.params.id,
         payload,
-        req.file,
+        file,
         req.userId,
         req.userRole,
-        req.isMasterAdmin
+        req.isMasterAdmin,
+        original
     );
 
     await createAuditLog(req.userId, 'create_execution_photo', 'Photo', result.photo.id, {
@@ -187,6 +195,19 @@ const createPhoto = asyncHandler(async (req, res) => {
         success: true,
         message: 'Foto registrada exitosamente',
         data: result
+    });
+});
+
+const downloadOriginalPhoto = asyncHandler(async (req, res, next) => {
+    const { path, format } = await inspectionExecutionService.getOriginalPhoto(
+        req.params.id, req.params.photoId, req.userId, req.userRole, req.isMasterAdmin,
+    );
+    res.set({ 'Cache-Control': 'private, no-store', 'Content-Type': 'application/octet-stream', 'X-Content-Type-Options': 'nosniff' });
+    return res.download(path, `evidencia-original.${format}`, { cacheControl: false }, error => {
+        if (error && !res.headersSent) next(error.code === 'ENOENT'
+            ? new AppError('El archivo original no está disponible', 404, 'PHOTO_ORIGINAL_NOT_FOUND')
+            : error);
+        else if (error) next(error);
     });
 });
 
@@ -258,6 +279,7 @@ module.exports = {
     updateObservation,
     deleteObservation,
     createPhoto,
+    downloadOriginalPhoto,
     updatePhoto,
     updateSummary,
     completeInspection

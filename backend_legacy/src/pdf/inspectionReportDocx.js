@@ -3,6 +3,7 @@ const {
     Packer, Paragraph, Table, TableCell, TableLayoutType, TableRow, TextRun, WidthType,
 } = require('docx');
 const { buildReportModel, formatDate, formatDateTime, formatMetric } = require('./inspectionReportTemplate');
+const { copyLabel, copySourceNote } = require('./reportReissueLabel');
 
 const PAGE_WIDTH = 11906; // A4, igual que el informe impreso.
 const MARGIN = 1021;
@@ -53,7 +54,7 @@ function figure(media, url, label, caption, maxWidth, maxHeight, alignment = Ali
 }
 
 async function buildInspectionReportDocx(report, media) {
-    const { inspection, areas, summary, inspectorSignature, adminSignature, generatedAt } = report;
+    const { inspection, areas, summary, inspectorSignature, adminSignature, generatedAt, reissue } = report;
     const model = buildReportModel(report);
     const brand = model.brandName;
     const headerColor = model.isDepaInspect ? 'F2BF51' : undefined;
@@ -75,6 +76,7 @@ async function buildInspectionReportDocx(report, media) {
             : figure(media, model.logoSrc, brand, '', 160, 54)),
         paragraph('Informe de inspección', { heading: HeadingLevel.TITLE }),
         paragraph(inspection.projectName || '', { style: 'Subtitle' }),
+        ...(reissue ? [paragraph(`${copyLabel}. ${copySourceNote(reissue)}`, { keepNext: true })] : []),
         paragraph('Informe técnico del inmueble con las mediciones, evidencias fotográficas y recomendaciones de la inspección.'),
         heading('Información general'),
         table(['Campo', 'Detalle'], general, [2850, CONTENT_WIDTH - 2850], headerColor),
@@ -126,7 +128,11 @@ async function buildInspectionReportDocx(report, media) {
             : [paragraph('Sin recomendaciones registradas.')]),
         heading('Cierre técnico'),
         paragraph(summary?.generalConclusion || 'Sin conclusión general registrada.', { keepNext: true }),
-        paragraph('Este informe consolida los hallazgos observados en la fecha de inspección y debe complementarse con las acciones correctivas correspondientes.', { keepNext: true }),
+        paragraph('Este informe consolida los hallazgos observados en la fecha de inspección y debe complementarse con las acciones correctivas correspondientes.', { keepNext: true })
+    );
+    if (reissue) {
+        children.push(heading('Inspector registrado', HeadingLevel.HEADING_2), paragraph(`${model.inspectorName} · ${model.inspectorRole}`));
+    } else children.push(
         heading('Firma del inspector', HeadingLevel.HEADING_2),
         paragraph(model.inspectorName, { keepNext: true }),
         paragraph(model.inspectorRole, { keepNext: true }),
@@ -169,7 +175,7 @@ async function buildInspectionReportDocx(report, media) {
             },
             footers: { default: new Footer({ children: [new Paragraph({
                 alignment: AlignmentType.RIGHT,
-                children: [new TextRun({ text: `${brand}  ·  Página `, color: model.isDepaInspect ? '0A3062' : '4B5563', size: 18 }),
+                children: [new TextRun({ text: `${brand}  ·  ${reissue ? copyLabel + '  ·  ' : ''}Página `, color: model.isDepaInspect ? '0A3062' : '4B5563', size: 18 }),
                     new TextRun({ children: [PageNumber.CURRENT], color: '4B5563', size: 18 })]
             })] }) },
             children,

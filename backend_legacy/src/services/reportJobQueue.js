@@ -3,7 +3,7 @@ const { AppError } = require('../middlewares/errorHandler');
 
 const FINISHED_TTL = 60 * 60 * 1000;
 const RETRY_COOLDOWN = 3000;
-const jobKey = (id, version, format, archived) => `${id}:${version}:${format}:${archived ? 'final' : 'preview'}`;
+const jobKey = (id, version, format, archived) => `${id}:${version}:${format}:${archived === 'reissues' ? 'reissues' : archived ? 'final' : 'preview'}`;
 
 class ReportJobQueue {
     constructor({ concurrency = 2, maxQueue = 24 } = {}) {

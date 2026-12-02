@@ -8,6 +8,7 @@ import type { InspectionReportFormat } from '../../types';
 type ReportPreviewProps = {
     inspectionId: string;
     projectName: string;
+    reissueVersion?: string;
     isOpen: boolean;
     onClose: () => void;
 };
@@ -15,19 +16,20 @@ type ReportPreviewProps = {
 type DownloadState = { status: 'pending' | 'done' | 'failed'; message: string };
 const labels = { pdf: 'PDF', docx: 'Word' } as const;
 
-function saveReport(blob: Blob, projectName: string, format: InspectionReportFormat) {
+function saveReport(blob: Blob, projectName: string, format: InspectionReportFormat, reissueVersion?: string) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     const name = projectName.trim().replace(/[^\p{L}\p{N}-]+/gu, '-').slice(0, 80);
     link.href = url;
-    link.download = `informe-inspeccion-${name || 'curiel'}.${format}`;
+    const prefix = reissueVersion ? `copia-depainspect-${reissueVersion.slice(0, 8)}` : 'informe-inspeccion';
+    link.download = `${prefix}-${name || 'curiel'}.${format}`;
     document.body.appendChild(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function ReportPreviewSession({ inspectionId, projectName, onClose }: Omit<ReportPreviewProps, 'isOpen'>) {
+function ReportPreviewSession({ inspectionId, projectName, reissueVersion, onClose }: Omit<ReportPreviewProps, 'isOpen'>) {
     const dialog = useRef<HTMLDialogElement>(null);
     const requests = useRef(new Map<InspectionReportFormat, AbortController>());
     const [preview, setPreview] = useState<{ html: string; version: string }>();
@@ -49,13 +51,13 @@ function ReportPreviewSession({ inspectionId, projectName, onClose }: Omit<Repor
 
     useEffect(() => {
         const request = new AbortController();
-        void inspectionService.previewReport(inspectionId, request.signal).then((result) => {
+        void inspectionService.previewReport(inspectionId, request.signal, reissueVersion).then((result) => {
             if (!request.signal.aborted) setPreview(result);
         }).catch((err: unknown) => {
             if (!request.signal.aborted) setError(getApiErrorMessage(err, 'No se pudo cargar la vista previa.'));
         });
         return () => request.abort();
-    }, [inspectionId, revision]);
+    }, [inspectionId, reissueVersion, revision]);
 
     const refresh = () => {
         requests.current.forEach((request) => request.abort());
@@ -79,12 +81,13 @@ function ReportPreviewSession({ inspectionId, projectName, onClose }: Omit<Repor
             const method = format === 'pdf' ? inspectionService.downloadReport : inspectionService.downloadReportDocx;
             const blob = await method(inspectionId, {
                 version: preview.version,
+                reissueVersion,
                 signal: request.signal,
                 retry: downloads[format]?.status === 'failed',
                 onPending: () => progress({ status: 'pending', message: `Preparando ${labels[format]} en segundo plano…` }),
             });
             if (request.signal.aborted) return;
-            saveReport(blob, projectName, format);
+            saveReport(blob, projectName, format, reissueVersion);
             progress({ status: 'done', message: `Descarga de ${labels[format]} iniciada.` });
         } catch (err: unknown) {
             if (!request.signal.aborted && err instanceof ReportVersionChangedError) {
@@ -110,7 +113,7 @@ function ReportPreviewSession({ inspectionId, projectName, onClose }: Omit<Repor
                 <header className="shrink-0 border-b border-slate-200 bg-white px-4 py-3 dark:border-slate-700 dark:bg-slate-900 sm:px-6">
                     <div className="flex items-start justify-between gap-4">
                         <div className="min-w-0">
-                            <p className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">Informe de inspección</p>
+                            <p className="text-xs font-semibold tracking-wide text-slate-500 dark:text-slate-400">{reissueVersion ? 'Copia DEPAINSPECT · No sustituye el informe original' : 'Informe de inspección'}</p>
                             <h2 id="report-preview-title" className="truncate text-lg font-semibold sm:text-xl">{projectName || 'Vista previa'}</h2>
                         </div>
                         <button type="button" onClick={onClose} className="shrink-0 rounded-md px-3 py-2 text-sm font-medium hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600 dark:hover:bg-slate-800">
@@ -157,4 +160,4 @@ function ReportPreviewSession({ inspectionId, projectName, onClose }: Omit<Repor
 }
 
 export const ReportPreview = ({ isOpen, ...props }: ReportPreviewProps) =>
-    isOpen && props.inspectionId ? <ReportPreviewSession key={props.inspectionId} {...props} /> : null;
+    isOpen && props.inspectionId ? <ReportPreviewSession key={`${props.inspectionId}:${props.reissueVersion || 'original'}`} {...props} /> : null;

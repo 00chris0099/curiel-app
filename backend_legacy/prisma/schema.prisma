@@ -241,6 +241,8 @@ model Inspection {
   observations  InspectionObservation[]
   summary       InspectionSummary?
   finalReport   FinalInspectionReport?
+  reportPreparation InspectionReportPreparation?
+  reportReissues InspectionReportReissue[]
   responses     InspectionResponse[]
 
   // FKs a OTRAS databases (sin @relation)
@@ -254,6 +256,33 @@ model Inspection {
   @@index([status])
   @@index([scheduledDate])
   @@map("inspections")
+}
+
+model InspectionReportPreparation {
+  inspectionId String     @id @map("inspection_id") @db.Uuid
+  submissionId String     @map("submission_id") @db.Uuid
+  status       String     @default("pending") @db.VarChar(12)
+  attempts     Int        @default(0)
+  nextAttempt  DateTime   @default(now()) @map("next_attempt") @db.Timestamptz(6)
+  version      String?    @db.VarChar(64)
+  inspection   Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextAttempt], map: "inspection_report_preparations_due_idx")
+  @@map("inspection_report_preparations")
+}
+
+model InspectionReportReissue {
+  inspectionId String     @map("inspection_id") @db.Uuid
+  version      String     @db.VarChar(64)
+  sourceVersion String?   @map("source_version") @db.VarChar(64)
+  snapshot     Json
+  createdById  String     @map("created_by_id") @db.Uuid
+  createdAt    DateTime   @default(now()) @map("created_at") @db.Timestamptz(6)
+  inspection   Inspection @relation(fields: [inspectionId], references: [id], onDelete: Restrict)
+
+  @@id([inspectionId, version])
+  @@index([inspectionId, createdAt(sort: Desc)], map: "inspection_report_reissues_history_idx")
+  @@map("inspection_report_reissues")
 }
 
 model FinalInspectionReport {
@@ -431,6 +460,8 @@ model Photo {
   clientId        String?   @map("client_id") @db.VarChar(64)
   uploadKey       String?   @map("upload_key") @db.VarChar(64)
   fingerprint     String?   @db.VarChar(64)
+  originalDigest  String?   @map("original_digest") @db.VarChar(64)
+  originalFormat  String?   @map("original_format") @db.VarChar(8)
   isMain          Boolean   @default(false) @map("is_main")
   latitude        Decimal?  @db.Decimal(10, 8)
   longitude       Decimal?  @db.Decimal(11, 8)

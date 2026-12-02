@@ -17,6 +17,8 @@ import {
     type SyncReceipt,
 } from '../utils/offlineDb'
 
+class OriginalNotConfirmed extends Error {}
+
 class OfflineReviewRequired extends Error {
     readonly code = 'OFFLINE_REVIEW_REQUIRED'
 }
@@ -153,7 +155,11 @@ async function sendItem(accountId: string, item: OfflineSyncItem, assertActive: 
                         type: item.fileType || item.file.type || 'image/jpeg',
                     })
                     : undefined
-                return send(() => inspectionService.createExecutionPhoto(id, { ...item.data, areaId, observationId, clientId: item.clientId }, file))
+                const payload = { ...item.data, areaId, observationId, clientId: item.clientId }
+                if (!item.originalFile) return send(() => inspectionService.createExecutionPhoto(id, payload, file))
+                const receipt = await send(() => inspectionService.createExecutionPhoto(id, payload, file, item.originalFile))
+                if (!receipt.photo.hasOriginal) throw new OriginalNotConfirmed('El servidor todavía no confirmó el original. Se conserva en este equipo.')
+                return receipt
             }
             const target = (await resolveId(accountId, item.targetId))!
             if (item.action === 'update') {
@@ -280,8 +286,10 @@ async function runSync(accountId: string, assertActive: () => void, inspectionId
                 }
                 const message = getApiErrorMessage(error, 'Error al sincronizar')
                 const status = axios.isAxiosError(error) ? error.response?.status : undefined
-                const transient = isNetworkError(error) || status === 408 || status === 429 || (status ?? 0) >= 500
+                const transient = error instanceof OriginalNotConfirmed || isNetworkError(error)
+                    || status === 408 || status === 429 || (status ?? 0) >= 500
                 const code = error instanceof OfflineReviewRequired ? error.code
+                    : error instanceof OriginalNotConfirmed ? 'PHOTO_ORIGINAL_NOT_CONFIRMED'
                     : axios.isAxiosError(error) ? error.response?.data?.error?.code : undefined
                 const attempts = (item.attempts ?? 0) + 1
                 await updateSyncQueueItem(accountId, item.id, {

@@ -1,6 +1,8 @@
 const fs = require('fs/promises');
 const inspectionReportService = require('../services/inspectionReportService');
 const reportJobQueue = require('../services/reportJobQueue');
+const { getReportPreparation, retryReportPreparation } = require('../services/reportPreparation');
+const { listReissues, createReissue, loadReissue } = require('../services/reportReissueService');
 const { asyncHandler, AppError } = require('../middlewares/errorHandler');
 const { createAuditLog } = require('../middlewares/auditLog');
 const { buildInspectionReportHtml } = require('../pdf/inspectionReportTemplate');
@@ -24,7 +26,9 @@ function requestedVersion(req) {
 
 async function currentSnapshot(req) {
     const requested = requestedVersion(req);
-    const snapshot = await inspectionReportService.loadSnapshot(req.inspection);
+    const snapshot = req.params.reissueVersion
+        ? await loadReissue(req.inspection, req.params.reissueVersion)
+        : await inspectionReportService.loadSnapshot(req.inspection);
     if (requested && requested !== snapshot.version) {
         throw new AppError('La inspección cambió. Actualiza la vista previa para descargar la última versión.', 409, 'REPORT_VERSION_CHANGED');
     }
@@ -50,7 +54,7 @@ async function reportForDownload(req, res, format) {
     if (job.status === 'completed' && job.result.path) {
         const exists = await fs.access(job.result.path).then(() => true, () => false);
         if (!exists) {
-            reportJobQueue.forgetCompleted(req.params.id, snapshot.version, format, snapshot.archived);
+            reportJobQueue.forgetCompleted(req.params.id, snapshot.version, format, snapshot.reissued ? 'reissues' : snapshot.archived);
             job = inspectionReportService.queueExport(snapshot, format);
         }
     }
@@ -68,7 +72,9 @@ const download = (format) => asyncHandler(async (req, res, next) => {
     res.set('Cache-Control', 'private, no-store');
     const result = await reportForDownload(req, res, format);
     if (!result) return;
-    await createAuditLog(req.userId, format === 'pdf' ? 'download_inspection_report' : 'download_inspection_report_docx', 'Inspection', req.params.id);
+    const auditAction = req.params.reissueVersion ? `download_inspection_report_reissue_${format}`
+        : format === 'pdf' ? 'download_inspection_report' : 'download_inspection_report_docx';
+    await createAuditLog(req.userId, auditAction, 'Inspection', req.params.id, req.params.reissueVersion ? { version: result.version } : null);
     res.set({ 'Content-Type': reportTypes[format], 'X-Report-Version': result.version });
     return res.download(result.path, result.filename, { cacheControl: false }, (error) => {
         if (error) next(error);
@@ -81,9 +87,26 @@ const getReportJobStatus = asyncHandler(async (req, res) => {
     if (format !== 'pdf' && format !== 'docx') {
         throw new AppError('Formato de informe inválido', 400, 'INVALID_REPORT_FORMAT');
     }
-    const { version, archived } = await inspectionReportService.getExportScope(req.inspection, requestedVersion(req));
-    const job = reportJobQueue.getStatus(req.params.id, version, format, archived);
+    const requested = requestedVersion(req);
+    const { version, archived, reissued } = req.params.reissueVersion
+        ? await loadReissue(req.inspection, req.params.reissueVersion, { includeSnapshot: false })
+        : await inspectionReportService.getExportScope(req.inspection, requested);
+    if (reissued && requested && version !== requested) {
+        throw new AppError('La versión no corresponde a esta copia.', 409, 'REPORT_VERSION_CHANGED');
+    }
+    const job = reportJobQueue.getStatus(req.params.id, version, format, reissued ? 'reissues' : archived);
     return res.json({ success: true, data: jobStatus(job, version) });
+});
+
+const getPreparation = asyncHandler(async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: await getReportPreparation(req.inspection) });
+});
+
+const retryPreparation = asyncHandler(async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const data = await retryReportPreparation(req.inspection, req);
+    return res.status(data.status === 'ready' ? 200 : 202).json({ success: true, data });
 });
 
 const getReportDelivery = asyncHandler(async (req, res) => {
@@ -97,14 +120,31 @@ const retryReportDelivery = asyncHandler(async (req, res) => {
     res.set('Cache-Control', 'private, no-store').status(202).json({ success: true, data });
 });
 
-const getReportPreview = asyncHandler(async (req, res) => {
-    const snapshot = await currentSnapshot(req);
-    const html = buildInspectionReportHtml(snapshot.report, { preview: true, archived: snapshot.archived });
+const getReportReissues = asyncHandler(async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    return res.json({ success: true, data: await listReissues(req.inspection) });
+});
+
+function warmPdf(snapshot) {
     try {
         inspectionReportService.queueExport(snapshot, 'pdf');
     } catch (error) {
         if (error.code !== 'REPORT_QUEUE_FULL') throw error;
     }
+}
+
+const createReportReissue = asyncHandler(async (req, res) => {
+    res.set('Cache-Control', 'private, no-store');
+    const { copy, created, snapshot } = await createReissue(req.inspection, req.userId);
+    if (created) await createAuditLog(req.userId, 'create_inspection_report_reissue', 'Inspection', req.params.id, { version: copy.version });
+    warmPdf(snapshot);
+    return res.status(created ? 201 : 200).json({ success: true, data: copy });
+});
+
+const getReportPreview = asyncHandler(async (req, res) => {
+    const snapshot = await currentSnapshot(req);
+    const html = buildInspectionReportHtml(snapshot.report, { preview: true, archived: snapshot.archived });
+    warmPdf(snapshot);
     return res.set({
         'Cache-Control': 'private, no-store',
         'Content-Security-Policy': "default-src 'none'; img-src https: data:; style-src 'unsafe-inline'; sandbox",
@@ -138,8 +178,12 @@ module.exports = {
     downloadInspectionReport: download('pdf'),
     downloadInspectionReportDocx: download('docx'),
     getReportJobStatus,
+    getPreparation,
+    retryPreparation,
     getReportDelivery,
     retryReportDelivery,
+    getReportReissues,
+    createReportReissue,
     getReportPreview,
     openInGoogleDocs,
     downloadAndSaveToDriveController
