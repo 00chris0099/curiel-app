@@ -61,6 +61,7 @@ it('abre la cámara nativa y conserva el área y la observación al confirmar', 
     expect(container.querySelector('video')).toBeNull();
     fireEvent.change(capture, { target: { files: [file] } });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Girar' })).toBeEnabled());
+    expect(screen.queryByRole('button', { name: /Ver foto|Guardar original/ })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Principal' }));
     fireEvent.click(screen.getByRole('button', { name: 'Girar' }));
     fireEvent.click(screen.getByRole('button', { name: 'Grabar' }));

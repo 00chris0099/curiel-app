@@ -43,7 +43,7 @@ async function browserPage(page, origin, actor) {
 
 async function testInspectorBrowser({ api, inspector, inspectionId, prisma, storage, executablePath }) {
     const photo = path.join(storage, 'prueba-inspector.jpg');
-    await fs.writeFile(photo, await sharp({ create: { width: 600, height: 800, channels: 3, background: '#668194' } }).jpeg().toBuffer());
+    await fs.writeFile(photo, await sharp({ create: { width: 3000, height: 4000, channels: 3, background: '#668194' } }).jpeg().toBuffer());
     // Loopback is a secure context for the service worker without overriding a certificate.
     const simulation = { healthDown: false };
     const localWeb = await localApp(api, simulation);
@@ -155,6 +155,13 @@ async function testInspectorBrowser({ api, inspector, inspectionId, prisma, stor
             await wait(() => [...document.querySelectorAll('button:enabled')].some(button => button.textContent.trim() === 'Girar'));
             const caption = '#observation-capture-description';
             await page.waitForSelector(`${caption}:enabled`);
+            currentStep = 'mostrar la foto de 12 MP sin pedir otra acción';
+            await wait(() => {
+                const preview = document.querySelector('img[alt="Vista previa de la evidencia"]');
+                return preview?.complete && preview.naturalWidth > 0 && Math.max(preview.naturalWidth, preview.naturalHeight) <= 640;
+            });
+            assert.equal(await page.evaluate(() => [...document.querySelectorAll('button')]
+                .some(button => /^(Ver foto|Guardar original)$/.test(button.textContent.trim()))), false);
             currentStep = 'editar la descripción de la foto recibida';
             await page.evaluate(() => Array.from(document.querySelectorAll('label')).find(label =>
                 label.textContent.includes('Baja') && label.querySelector('input[name="capture-priority"]'))?.click());

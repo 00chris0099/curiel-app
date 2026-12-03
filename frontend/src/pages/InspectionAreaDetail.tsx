@@ -150,7 +150,7 @@ export const InspectionAreaDetail = () => {
     const savingPhoto = useRef(false);
     const [isSavingPhoto, setIsSavingPhoto] = useState(false);
     const pendingPhoto = areaPhotoForm.file;
-    const { url: previewUrl, loading: previewLoading, requestPreview } = useCapturePreview(pendingPhoto, photoDraft.status === 'saved');
+    const { url: previewUrl, loading: previewLoading } = useCapturePreview(pendingPhoto, photoDraft.status === 'saved');
 
     const {
         effectiveOnline: isOnline,
@@ -818,12 +818,11 @@ export const InspectionAreaDetail = () => {
                                     className={`max-h-full max-w-full object-contain ${(areaPhotoForm.quarterTurns ?? 0) % 2 ? 'scale-75' : ''}`}
                                     style={{ transform: `rotate(${(areaPhotoForm.quarterTurns ?? 0) * 90}deg)` }} />
                                     : <p role="status" className="px-4 text-center text-sm text-slate-200">
-                                        {previewLoading ? 'Preparando vista previa…' : 'Sin vista previa. El archivo sigue disponible para guardar.'}
+                                        {previewLoading ? 'Cargando foto…' : 'Este equipo no pudo mostrar la foto. El archivo se conserva en el borrador.'}
                                     </p>}
                             </div>
                             {canEditExecutionContent && (
                                 <div className="flex flex-wrap gap-2 p-3">
-                                    {requestPreview && <button type="button" className="btn btn-secondary min-h-11" onClick={requestPreview}>Ver foto</button>}
                                     <button type="button" className="btn btn-secondary min-h-11"
                                         onClick={() => setAreaPhotoForm(form => ({ ...form, quarterTurns: ((form.quarterTurns ?? 0) + 1) % 4 }))}>
                                         Girar 90°

@@ -1,8 +1,7 @@
 import { PhotoInputError } from './unsavedPhotos'
 
 const maxPhotoBytes = 10 * 1024 * 1024
-const maxAutomaticPreviewPixels = 6_000_000
-const maxRequestedPreviewPixels = 16_000_000
+const maxCapturePreviewPixels = 16_000_000
 const maxPhotoDecodePixels = 24_000_000
 export const photoGalleryAccept = 'image/jpeg,image/png,image/webp,.heic,.heif'
 
@@ -66,7 +65,7 @@ export async function createBoundedBitmap(file: Blob, maximum: number, fallbackW
     return createImageBitmap(file, bitmapOptions(await dimensions(file), maximum, fallbackWidth, quality))
 }
 
-export async function createCaptureThumbnail(file: File, requested = false): Promise<Blob | undefined> {
+export async function createCaptureThumbnail(file: File): Promise<Blob | undefined> {
     if (file.size > 18 * 1024 * 1024 || !await imageType(file)) return
     if (typeof createImageBitmap !== 'function') {
         // Do not make older phones decode a full-size capture just to show a preview.
@@ -74,7 +73,7 @@ export async function createCaptureThumbnail(file: File, requested = false): Pro
     }
     const size = await dimensions(file)
     // Resize options do not guarantee that a mobile decoder avoids the full source allocation.
-    if (!size?.width || !size.height || size.width * size.height > (requested ? maxRequestedPreviewPixels : maxAutomaticPreviewPixels)) return
+    if (!size?.width || !size.height || size.width * size.height > maxCapturePreviewPixels) return
     const bitmap = await createImageBitmap(file, bitmapOptions(size, 640, 480, 'low'))
     const canvas = document.createElement('canvas')
     try {

@@ -6,7 +6,6 @@ import { PhoneCameraControl } from '../../components/inspections/PhoneCameraCont
 import { useInspectionPhotoPicker } from '../../hooks/useInspectionPhotoPicker';
 import type { CapturePriority, ObservationCaptureDraft } from '../../services/observationCapture.service';
 import { unrotatePhotoPoint } from '../../utils/inspectionPhotoInput';
-import { downloadPhotoCopy } from '../../utils/unsavedPhotos';
 import { reportTextState } from '../../utils/reportTextLimits';
 import { guardReportTextEdit } from '../../utils/guardReportTextEdit';
 import { ObservationDescriptionCatalog } from './ObservationDescriptionCatalog';
@@ -53,7 +52,7 @@ export function ObservationCaptureEditor({ accountId, inspectionId, areaName, dr
     onSync, onChange, onSave, onClose }: Props) {
     const [marking, setMarking] = useState(false);
     const [showSuggestions, setShowSuggestions] = useState(false);
-    const { url: thumbnail, loading, requestPreview } = useCapturePreview(draft.file, !draftStatus || draftStatus === 'saved');
+    const { url: thumbnail, loading } = useCapturePreview(draft.file, !draftStatus || draftStatus === 'saved');
     const preview = draft.file ? thumbnail : storedPreview;
     const turns = draft.turns ?? 0;
     const marks = draft.marks ?? [];
@@ -129,7 +128,7 @@ export function ObservationCaptureEditor({ accountId, inspectionId, areaName, dr
                                 ))}
                             </button>
                         ) : <p role="status" className="max-w-56 px-4 text-center text-sm text-slate-200">
-                            {draft.file ? loading ? 'Preparando vista previa…' : 'Sin vista previa. Aún puedes guardar el archivo.'
+                            {draft.file ? loading ? 'Cargando foto…' : 'Este equipo no pudo mostrar la foto. El archivo se conserva en el borrador.'
                                 : 'Toma una foto o elígela de la galería.'}
                         </p>}
                         {draft.file && <button type="button" aria-label="Quitar foto del borrador"
@@ -151,13 +150,10 @@ export function ObservationCaptureEditor({ accountId, inspectionId, areaName, dr
                         <PhotoTool name="Principal" icon={Star} onClick={() => onChange(value => ({ ...value, isMain: !value.isMain }))} disabled={!draft.file && !draft.informativePhoto} active={Boolean(draft.isMain)} />
                     </div>
                 </div>
-                {(marking || marks.length > 0 || turns > 0 || draft.file && !thumbnail && !loading) && <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
+                {(marking || marks.length > 0) && <div className="flex flex-wrap items-center gap-2 text-xs text-slate-700 dark:text-slate-300">
                     {marking && <p>{marks.length === 8 ? 'Máximo de ocho marcas.' : 'Toca la foto para señalar un punto.'}</p>}
                     {marks.length > 0 && <button type="button" className="btn btn-secondary min-h-10"
                         onClick={() => onChange(value => ({ ...value, marks: marks.slice(0, -1) }))}>Deshacer marca</button>}
-                    {draft.file && <button type="button" className="btn btn-secondary min-h-10"
-                        onClick={() => draft.file && downloadPhotoCopy(draft.file, draft.file.name)}>Guardar original</button>}
-                    {requestPreview && <button type="button" className="btn btn-secondary min-h-10" onClick={requestPreview}>Ver foto</button>}
                 </div>}
                 <fieldset className="min-w-0">
                     <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-300">Prioridad</legend>

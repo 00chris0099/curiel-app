@@ -56,15 +56,18 @@ describe('vista previa liviana de la captura', () => {
         expect(decode).not.toHaveBeenCalled();
     });
 
-    it('no decodifica al volver de cámara una foto de 12 MP', async () => {
-        const decode = vi.fn(async () => ({ width: 0, height: 0, close: vi.fn() }));
+    it('crea automáticamente una miniatura de una captura de 12 MP', async () => {
+        const bitmap = { width: 480, height: 640, close: vi.fn() };
+        const decode = vi.fn(async () => bitmap);
+        const blob = new Blob(['miniatura'], { type: 'image/jpeg' });
+        const drawImage = vi.fn();
+        const canvas = { width: 0, height: 0, getContext: () => ({ drawImage }), toBlob: (done: (value: Blob) => void) => done(blob) };
         vi.stubGlobal('createImageBitmap', decode);
-        vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => null }) });
-        const file = png(4000, 3000);
-        await expect(createCaptureThumbnail(file)).resolves.toBeUndefined();
-        expect(decode).not.toHaveBeenCalled();
-        await expect(createCaptureThumbnail(file, true)).resolves.toBeUndefined();
-        expect(decode).toHaveBeenCalledOnce();
+        vi.stubGlobal('document', { createElement: () => canvas });
+        const file = png(3000, 4000);
+        await expect(createCaptureThumbnail(file)).resolves.toBe(blob);
+        expect(decode).toHaveBeenCalledExactlyOnceWith(file, { resizeHeight: 640, resizeQuality: 'low' });
+        expect(bitmap.close).toHaveBeenCalledOnce();
     });
 
     it('no intenta una vista previa cuando no puede saber cuánto ocupa la imagen al abrirse', async () => {
