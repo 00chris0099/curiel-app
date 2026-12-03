@@ -1,21 +1,21 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { PhoneCameraControl } from '../components/inspections/PhoneCameraControl';
 import { useInspectionPhotoPicker } from '../hooks/useInspectionPhotoPicker';
 import { readPhoneCapture } from '../utils/phoneCaptureRecovery';
 
 function Picker({ onPhoto, canPick = true }: { onPhoto: (file: File, source: 'camera' | 'gallery') => Promise<boolean>; canPick?: boolean }) {
     const picker = useInspectionPhotoPicker({ accountId: 'qa-account', scope: 'test-visit', canPick, onPhoto });
     return <>
-        <input {...picker.cameraInput} aria-label="Selector de cámara del teléfono" />
+        <PhoneCameraControl picker={picker} className="camera">Cámara del teléfono</PhoneCameraControl>
         <input {...picker.galleryInput} aria-label="Selector de galería" />
-        <button onClick={picker.openCamera} disabled={picker.disabled}>Cámara</button>
         <button onClick={picker.openGallery} disabled={picker.disabled}>Galería</button>
         {picker.notice && <p role="status">{picker.notice}</p>}
     </>;
 }
 
-const cameraInput = () => screen.getByLabelText('Selector de cámara del teléfono');
-const openCamera = () => fireEvent.click(screen.getByRole('button', { name: 'Cámara' }));
+const cameraInput = () => screen.getByLabelText<HTMLInputElement>('Cámara del teléfono');
+const openCamera = () => fireEvent.click(cameraInput());
 const editorPath = '/inspections/123/execute?modulo=observaciones&ambiente=sala&editor=1';
 
 beforeEach(() => window.history.replaceState(null, '', editorPath));
@@ -37,7 +37,8 @@ it('abre el selector nativo en el mismo toque y Galería no solicita cámara', (
     expect(camera).toHaveAttribute('capture', 'environment');
     expect(gallery).not.toHaveAttribute('capture');
     openCamera();
-    expect(cameraClick).toHaveBeenCalledOnce();
+    expect(cameraClick).not.toHaveBeenCalled();
+    expect(readPhoneCapture('qa-account')?.stage).toBe('opened');
     expect(galleryClick).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Galería' }));
     expect(galleryClick).toHaveBeenCalledOnce();
@@ -45,9 +46,9 @@ it('abre el selector nativo en el mismo toque y Galería no solicita cámara', (
 
 it('no abre la cámara mientras el borrador todavía no está confirmado', () => {
     render(<Picker canPick={false} onPhoto={vi.fn()} />);
-    const click = vi.spyOn(cameraInput(), 'click');
+    expect(cameraInput()).toBeDisabled();
     openCamera();
-    expect(click).not.toHaveBeenCalled();
+    expect(readPhoneCapture('qa-account')).toBeUndefined();
 });
 
 it('avisa si se reabrió la pantalla sin confirmación y no crea una foto falsa al cancelar', () => {
@@ -82,19 +83,19 @@ it('entrega el archivo original una sola vez durante la escritura y permite la s
     fireEvent.change(cameraInput(), { target: { files: [file] } });
     expect(onPhoto).toHaveBeenCalledExactlyOnceWith(file, 'camera');
     expect(cameraInput().getAttribute('capture')).toBe('environment');
-    expect((cameraInput() as HTMLInputElement).files?.[0]).toBe(file);
+    expect(cameraInput().files?.[0]).toBe(file);
     expect(readPhoneCapture('qa-account')?.stage).toBe('received');
-    expect(screen.getByRole('button', { name: 'Cámara' })).toBeDisabled();
+    expect(cameraInput()).toBeDisabled();
     await act(() => complete(true));
     expect(readPhoneCapture('qa-account')).toBeUndefined();
-    expect(screen.getByRole('button', { name: 'Cámara' })).toBeEnabled();
+    expect(cameraInput()).toBeEnabled();
     view.unmount();
 
     render(<Picker onPhoto={onPhoto} />);
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     openCamera();
     fireEvent.change(cameraInput(), { target: { files: [file] } });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cámara' })).toBeEnabled());
+    await waitFor(() => expect(cameraInput()).toBeEnabled());
     expect(onPhoto).toHaveBeenCalledTimes(2);
 });
 
@@ -103,7 +104,7 @@ it('distingue una foto recibida pero no confirmada de una cámara sin retorno', 
     const first = render(<Picker onPhoto={onPhoto} />);
     openCamera();
     fireEvent.change(cameraInput(), { target: { files: [new File(['foto'], 'captura.jpg')] } });
-    await waitFor(() => expect(screen.getByRole('button', { name: 'Cámara' })).toBeEnabled());
+    await waitFor(() => expect(cameraInput()).toBeEnabled());
     first.unmount();
     sessionStorage.clear();
     render(<Picker onPhoto={onPhoto} />);

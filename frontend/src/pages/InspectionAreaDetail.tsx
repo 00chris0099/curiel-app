@@ -12,6 +12,7 @@ import { PendingReportTextCorrection } from '../components/PendingReportTextCorr
 import { useOfflineSync } from '../hooks/useOfflineSync';
 import { useFieldDraft } from '../hooks/useFieldDraft';
 import { useCapturePreview } from '../hooks/useCapturePreview';
+import { PhoneCameraControl } from '../components/inspections/PhoneCameraControl';
 import { useInspectionPhotoPicker } from '../hooks/useInspectionPhotoPicker';
 import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
 import { syncTransportAvailable } from '../services/connectivity';
@@ -887,7 +888,6 @@ export const InspectionAreaDetail = () => {
                     {canEditExecutionContent && (
                         <div>
                             <input {...photoPicker.galleryInput} className="hidden" />
-                            <input {...photoPicker.cameraInput} className="hidden" />
 
                             {/* Action buttons */}
                             <div className="flex flex-col gap-2 sm:flex-row">
@@ -900,15 +900,12 @@ export const InspectionAreaDetail = () => {
                                     <CustomIcon name="image" size="xs" tone="mist" />
                                     Galería
                                 </button>
-                                <button
-                                    type="button"
-                                    onClick={photoPicker.openCamera}
-                                    disabled={photoPicker.disabled}
+                                <PhoneCameraControl picker={photoPicker}
                                     className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                                 >
                                     <CustomIcon name="camera" size="xs" tone="white" />
-                                    Cámara
-                                </button>
+                                    Cámara del teléfono
+                                </PhoneCameraControl>
                             </div>
                             {photoPicker.notice && <p role="status" className="mt-2 text-sm text-amber-800 dark:text-amber-200">{photoPicker.notice}</p>}
                         </div>

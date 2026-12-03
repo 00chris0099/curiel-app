@@ -52,13 +52,12 @@ it('abre la cámara nativa y conserva el área y la observación al confirmar', 
     fireEvent.click(screen.getByRole('button', { name: /Cocina/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Nueva observación' }));
     expect(container.querySelectorAll('input[type=file]')).toHaveLength(2);
-    const capture = container.querySelector<HTMLInputElement>('input[capture]')!;
-    const click = vi.spyOn(capture, 'click');
+    const capture = screen.getByLabelText('Cámara del teléfono');
+    expect(capture).toHaveAttribute('capture', 'environment');
     const file = new File(['foto'], 'evidencia.jpg', { type: 'image/jpeg' });
     fireEvent.change(screen.getByRole('textbox', { name: 'Descripción' }), { target: { value: 'Junta por sellar' } });
     fireEvent.click(screen.getByRole('radio', { name: /Media/ }));
-    fireEvent.click(screen.getByRole('button', { name: 'Cámara' }));
-    expect(click).toHaveBeenCalledOnce();
+    fireEvent.click(capture);
     expect(container.querySelector('video')).toBeNull();
     fireEvent.change(capture, { target: { files: [file] } });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Girar' })).toBeEnabled());

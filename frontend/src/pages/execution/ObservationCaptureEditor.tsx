@@ -2,6 +2,7 @@ import { useState, type FormEvent, type MouseEvent } from 'react';
 import { ArrowLeft, Camera, Images, PencilLine, RotateCw, Star, type LucideIcon } from 'lucide-react';
 import { useCapturePreview } from '../../hooks/useCapturePreview';
 import { ReportTextFeedback } from '../../components/ReportTextFeedback';
+import { PhoneCameraControl } from '../../components/inspections/PhoneCameraControl';
 import { useInspectionPhotoPicker } from '../../hooks/useInspectionPhotoPicker';
 import type { CapturePriority, ObservationCaptureDraft } from '../../services/observationCapture.service';
 import { unrotatePhotoPoint } from '../../utils/inspectionPhotoInput';
@@ -113,7 +114,6 @@ export function ObservationCaptureEditor({ accountId, inspectionId, areaName, dr
             {picker.notice && <p role="status" className="px-3 text-xs text-amber-800 dark:text-amber-200">{picker.notice}</p>}
             <fieldset disabled={saving || picker.receiving} className="min-w-0 space-y-3 px-2.5 sm:px-4">
                 <legend className="sr-only">Foto, prioridad y descripción</legend>
-                <input {...picker.cameraInput} className="hidden" />
                 <input {...picker.galleryInput} className="hidden" />
                 <div className="grid grid-cols-[minmax(0,1fr)_4.55rem] items-start gap-2 sm:grid-cols-[minmax(0,1fr)_6rem] sm:gap-3">
                     <div className="relative grid min-h-64 max-h-[25rem] aspect-[4/5] place-items-center overflow-hidden rounded-xl bg-slate-900 text-white sm:aspect-[4/3]">
@@ -141,7 +141,10 @@ export function ObservationCaptureEditor({ accountId, inspectionId, areaName, dr
                             }}>×</button>}
                     </div>
                     <div className="space-y-1.5" aria-label="Herramientas de foto">
-                        <PhotoTool name="Cámara" icon={Camera} onClick={picker.openCamera} disabled={picker.disabled} />
+                        <PhoneCameraControl picker={picker} className="flex min-h-12 w-full flex-col items-center justify-center gap-0.5 rounded-xl border border-slate-200 bg-white px-1 py-1.5 text-center text-[11px] font-semibold leading-tight text-[#004ba8] hover:bg-blue-50 dark:border-slate-700 dark:bg-slate-900 dark:text-blue-300">
+                            <Camera aria-hidden="true" className="size-5" />
+                            Cámara del teléfono
+                        </PhoneCameraControl>
                         <PhotoTool name="Galería" icon={Images} onClick={picker.openGallery} disabled={picker.disabled} />
                         <PhotoTool name="Marcar" icon={PencilLine} onClick={() => setMarking(value => !value)} disabled={!draft.file || !thumbnail} active={marking} />
                         <PhotoTool name="Girar" icon={RotateCw} onClick={() => onChange(value => ({ ...value, turns: ((value.turns ?? 0) + 1) % 4 }))} disabled={!draft.file} />

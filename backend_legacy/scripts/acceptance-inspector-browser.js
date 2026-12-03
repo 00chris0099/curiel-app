@@ -144,14 +144,20 @@ async function testInspectorBrowser({ api, inspector, inspectionId, prisma, stor
             await press('Observaciones');
             await press('CENTRO DE LAVADO');
             await press('Nueva observación');
-            const input = await page.waitForSelector('input[capture="environment"]');
+            const input = await page.waitForSelector('input[aria-label="Cámara del teléfono"][capture="environment"]:enabled');
             assert(input, 'Debe existir un único selector de cámara en el editor');
             assert.equal((await page.$$('input[capture="environment"]')).length, 1);
-            currentStep = 'adjuntar foto de prueba';
-            await input.uploadFile(photo);
+            currentStep = 'tocar cámara y devolver foto de prueba';
+            const [chooser] = await Promise.all([page.waitForFileChooser({ timeout: 10000 }), input.click()]);
+            assert.equal(chooser.isMultiple(), false);
+            await chooser.accept([photo]);
+            currentStep = 'esperar el guardado local de la foto';
+            await wait(() => [...document.querySelectorAll('button:enabled')].some(button => button.textContent.trim() === 'Girar'));
+            const caption = '#observation-capture-description';
+            await page.waitForSelector(`${caption}:enabled`);
+            currentStep = 'editar la descripción de la foto recibida';
             await page.evaluate(() => Array.from(document.querySelectorAll('label')).find(label =>
                 label.textContent.includes('Baja') && label.querySelector('input[name="capture-priority"]'))?.click());
-            const caption = '#observation-capture-description';
             await change(caption, 'Hallazgo ficticio 7');
             await change(caption, 'X'.repeat(501));
             await wait(selector => document.querySelector(selector)?.value === 'Hallazgo ficticio 7', caption);

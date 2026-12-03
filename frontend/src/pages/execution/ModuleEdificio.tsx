@@ -1,6 +1,7 @@
 import { memo, useRef, useState } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
 import { ReportTextFeedback } from '../../components/ReportTextFeedback';
+import { PhoneCameraControl } from '../../components/inspections/PhoneCameraControl';
 import type { InspectionExecutionData } from '../../types';
 import type { OfflineSyncItem } from '../../utils/offlineDb';
 import { useFieldDraft } from '../../hooks/useFieldDraft';
@@ -149,7 +150,6 @@ export const ModuleEdificio = memo(({
                     )}
 
                     <input {...picker.galleryInput} className="hidden" />
-                    <input {...picker.cameraInput} className="hidden" />
 
                     {/* Action buttons */}
                     <div className="flex flex-col gap-2 sm:flex-row">
@@ -163,15 +163,12 @@ export const ModuleEdificio = memo(({
                             Subir foto
                         </button>
 
-                        <button
-                            type="button"
-                            onClick={picker.openCamera}
-                            disabled={picker.disabled}
+                        <PhoneCameraControl picker={picker}
                             className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                         >
                             <CustomIcon name={isUploading ? 'sync' : 'camera'} size="xs" tone="white" spin={isUploading} />
-                            Tomar foto
-                        </button>
+                            Cámara del teléfono
+                        </PhoneCameraControl>
                     </div>
                 </div>
             )}

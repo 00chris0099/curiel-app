@@ -1,4 +1,4 @@
-import { useRef, useState, type ChangeEvent } from 'react';
+import { useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
 import { photoGalleryAccept } from '../utils/inspectionPhotoInput';
 import { clearPhoneCapture, confirmPhoneFileReceived, readPhoneCapture, startPhoneCapture } from '../utils/phoneCaptureRecovery';
 
@@ -42,21 +42,27 @@ export function useInspectionPhotoPicker({ accountId, scope, canPick, onPhoto, r
         setNotice({ key, message: 'No se recibió una foto de la cámara. El borrador no cambió.' });
     };
 
-    const open = (native: boolean) => {
-        const input = native ? camera.current : gallery.current;
-        if (!input || !canPick || writing.current) return;
-        if (replacePrompt && !window.confirm(replacePrompt)) return;
-        if (native) {
-            setNotice(null);
-            const attempt = startPhoneCapture(accountId, scope);
-            if (attempt) activeAttempt.current = { key, id: attempt.id };
-            try { sessionStorage.setItem(key, String(Date.now())); } catch { /* Keep capture available. */ }
+    const allowedToPick = () => canPick && !writing.current && (!replacePrompt || window.confirm(replacePrompt));
+
+    const prepareCamera = (event: MouseEvent<HTMLInputElement>) => {
+        if (!allowedToPick()) {
+            event.preventDefault();
+            return;
         }
+        setNotice(null);
+        const attempt = startPhoneCapture(accountId, scope);
+        if (attempt) activeAttempt.current = { key, id: attempt.id };
+        try { sessionStorage.setItem(key, String(Date.now())); } catch { /* Keep capture available. */ }
+        // The actual input receives the tap. Let the browser perform its native default action.
+        event.currentTarget.value = '';
+    };
+
+    const openGallery = () => {
+        const input = gallery.current;
+        if (!input || !allowedToPick()) return;
         input.value = '';
-        // No await here: the browser needs the original tap to open the system camera.
         try { input.click(); } catch {
-            if (native) clearAttempt(attemptId());
-            setNotice({ key, message: native ? 'El navegador no pudo abrir la cámara del teléfono.' : 'No se pudo abrir Galería.' });
+            setNotice({ key, message: 'No se pudo abrir Galería.' });
         }
     };
 
@@ -90,11 +96,10 @@ export function useInspectionPhotoPicker({ accountId, scope, canPick, onPhoto, r
     };
 
     return {
-        cameraInput: { ref: camera, type: 'file', accept: 'image/*', capture: 'environment' as const, onChange: pick,
+        cameraInput: { ref: camera, type: 'file', accept: 'image/*', capture: 'environment' as const, onClick: prepareCamera, onChange: pick,
             onCancelCapture: () => { if (!writing.current) noFileReturned(attemptId()); } },
         galleryInput: { ref: gallery, type: 'file', accept: photoGalleryAccept, onChange: pick },
-        openCamera: () => open(true),
-        openGallery: () => open(false),
+        openGallery,
         receiving,
         disabled: !canPick || receiving,
         notice: notice?.key === key ? notice.message : undefined,
