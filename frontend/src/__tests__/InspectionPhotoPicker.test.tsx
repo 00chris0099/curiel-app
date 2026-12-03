@@ -1,9 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useInspectionPhotoPicker } from '../hooks/useInspectionPhotoPicker';
+import { readPhoneCapture } from '../utils/phoneCaptureRecovery';
 
-function Picker({ onPhoto, canPick = true }: { onPhoto: (file: File) => Promise<boolean>; canPick?: boolean }) {
-    const picker = useInspectionPhotoPicker({ scope: 'test-visit', canPick, onPhoto });
+function Picker({ onPhoto, canPick = true }: { onPhoto: (file: File, source: 'camera' | 'gallery') => Promise<boolean>; canPick?: boolean }) {
+    const picker = useInspectionPhotoPicker({ accountId: 'qa-account', scope: 'test-visit', canPick, onPhoto });
     return <>
         <input {...picker.cameraInput} aria-label="Selector de cámara del teléfono" />
         <input {...picker.galleryInput} aria-label="Selector de galería" />
@@ -15,10 +16,15 @@ function Picker({ onPhoto, canPick = true }: { onPhoto: (file: File) => Promise<
 
 const cameraInput = () => screen.getByLabelText('Selector de cámara del teléfono');
 const openCamera = () => fireEvent.click(screen.getByRole('button', { name: 'Cámara' }));
+const editorPath = '/inspections/123/execute?modulo=observaciones&ambiente=sala&editor=1';
+
+beforeEach(() => window.history.replaceState(null, '', editorPath));
 
 afterEach(() => {
     cleanup();
     sessionStorage.clear();
+    localStorage.clear();
+    window.history.replaceState(null, '', '/');
     vi.restoreAllMocks();
 });
 
@@ -48,7 +54,9 @@ it('avisa si se reabrió la pantalla sin confirmación y no crea una foto falsa 
     const onPhoto = vi.fn();
     const first = render(<Picker onPhoto={onPhoto} />);
     openCamera();
+    expect(readPhoneCapture('qa-account')).toMatchObject({ path: editorPath, stage: 'opened' });
     first.unmount();
+    sessionStorage.clear(); // El sistema puede cerrar la pestaña sin entregar ningún archivo.
 
     const reopened = render(<Picker onPhoto={onPhoto} />);
     expect(screen.getByRole('status')).toHaveTextContent('La última toma no se confirmó');
@@ -59,11 +67,12 @@ it('avisa si se reabrió la pantalla sin confirmación y no crea una foto falsa 
     render(<Picker onPhoto={onPhoto} />);
     expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(onPhoto).not.toHaveBeenCalled();
+    expect(readPhoneCapture('qa-account')).toBeUndefined();
 });
 
 it('entrega el archivo original una sola vez durante la escritura y permite la siguiente captura', async () => {
     let complete!: (saved: boolean) => void;
-    const onPhoto = vi.fn<(file: File) => Promise<boolean>>()
+    const onPhoto = vi.fn<(file: File, source: 'camera' | 'gallery') => Promise<boolean>>()
         .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }))
         .mockResolvedValue(true);
     const view = render(<Picker onPhoto={onPhoto} />);
@@ -71,9 +80,13 @@ it('entrega el archivo original una sola vez durante la escritura y permite la s
     openCamera();
     fireEvent.change(cameraInput(), { target: { files: [file] } });
     fireEvent.change(cameraInput(), { target: { files: [file] } });
-    expect(onPhoto).toHaveBeenCalledExactlyOnceWith(file);
+    expect(onPhoto).toHaveBeenCalledExactlyOnceWith(file, 'camera');
+    expect(cameraInput().getAttribute('capture')).toBe('environment');
+    expect((cameraInput() as HTMLInputElement).files?.[0]).toBe(file);
+    expect(readPhoneCapture('qa-account')?.stage).toBe('received');
     expect(screen.getByRole('button', { name: 'Cámara' })).toBeDisabled();
     await act(() => complete(true));
+    expect(readPhoneCapture('qa-account')).toBeUndefined();
     expect(screen.getByRole('button', { name: 'Cámara' })).toBeEnabled();
     view.unmount();
 
@@ -83,4 +96,17 @@ it('entrega el archivo original una sola vez durante la escritura y permite la s
     fireEvent.change(cameraInput(), { target: { files: [file] } });
     await waitFor(() => expect(screen.getByRole('button', { name: 'Cámara' })).toBeEnabled());
     expect(onPhoto).toHaveBeenCalledTimes(2);
+});
+
+it('distingue una foto recibida pero no confirmada de una cámara sin retorno', async () => {
+    const onPhoto = vi.fn(async () => false);
+    const first = render(<Picker onPhoto={onPhoto} />);
+    openCamera();
+    fireEvent.change(cameraInput(), { target: { files: [new File(['foto'], 'captura.jpg')] } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Cámara' })).toBeEnabled());
+    first.unmount();
+    sessionStorage.clear();
+    render(<Picker onPhoto={onPhoto} />);
+    expect(screen.getByRole('status')).toHaveTextContent('CURIEL recibió la foto, pero no confirmó');
+    expect(readPhoneCapture('otra-cuenta')).toBeUndefined();
 });

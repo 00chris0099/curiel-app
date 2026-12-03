@@ -56,6 +56,17 @@ describe('vista previa liviana de la captura', () => {
         expect(decode).not.toHaveBeenCalled();
     });
 
+    it('no decodifica al volver de cámara una foto de 12 MP', async () => {
+        const decode = vi.fn(async () => ({ width: 0, height: 0, close: vi.fn() }));
+        vi.stubGlobal('createImageBitmap', decode);
+        vi.stubGlobal('document', { createElement: () => ({ width: 0, height: 0, getContext: () => null }) });
+        const file = png(4000, 3000);
+        await expect(createCaptureThumbnail(file)).resolves.toBeUndefined();
+        expect(decode).not.toHaveBeenCalled();
+        await expect(createCaptureThumbnail(file, true)).resolves.toBeUndefined();
+        expect(decode).toHaveBeenCalledOnce();
+    });
+
     it('no intenta una vista previa cuando no puede saber cuánto ocupa la imagen al abrirse', async () => {
         const decode = vi.fn();
         vi.stubGlobal('createImageBitmap', decode);

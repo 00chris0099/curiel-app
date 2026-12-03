@@ -1,4 +1,4 @@
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { OfflineSyncRunner } from './hooks/useOfflineSync';
 import { ProtectUnsavedPhotos, UnsavedPhotoRecovery } from './components/UnsavedPhotoRecovery';
 import { Toaster } from 'react-hot-toast';
@@ -14,6 +14,8 @@ import { Login } from './pages/Login';
 import { ForgotPassword } from './pages/ForgotPassword';
 import { ResetPassword } from './pages/ResetPassword';
 import { NotFound } from './pages/NotFound';
+import { PhoneCaptureResume } from './components/inspections/PhoneCaptureResume';
+import { readPhoneCapture } from './utils/phoneCaptureRecovery';
 
 const Dashboard = lazy(() => import('./pages/Dashboard').then(m => ({ default: m.Dashboard })));
 const Profile = lazy(() => import('./pages/Profile').then(m => ({ default: m.Profile })));
@@ -42,6 +44,8 @@ const PageLoader = () => (
 const DashboardLayout = ({ children }: { children: ReactNode }) => {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
   const [isCollapsed, setIsCollapsed] = useState(false);
+  const accountId = useAuthStore(state => state.user?.id || '');
+  const { pathname } = useLocation();
 
   return (
     <div className="min-h-screen bg-gray-50 dark:bg-gray-950">
@@ -58,6 +62,7 @@ const DashboardLayout = ({ children }: { children: ReactNode }) => {
         <main className="p-4 sm:p-6">
           <div className="mx-auto w-full max-w-7xl">
             <UnsavedPhotoRecovery />
+            {accountId && ['/dashboard', '/inspections'].includes(pathname) && <PhoneCaptureResume accountId={accountId} />}
             {children}
           </div>
         </main>
@@ -65,6 +70,11 @@ const DashboardLayout = ({ children }: { children: ReactNode }) => {
     </div>
   );
 };
+
+function StartRoute() {
+  const accountId = useAuthStore(state => state.isAuthenticated ? state.user?.id || '' : '');
+  return <Navigate to={readPhoneCapture(accountId)?.path ?? '/dashboard'} replace />;
+}
 
 function App() {
   const isDark = useThemeStore((state) => state.isDark);
@@ -139,7 +149,7 @@ function App() {
           <Route path="/config" element={<PrivateRoute allowedRoles={['admin']}><DashboardLayout><ErrorBoundary><Config /></ErrorBoundary></DashboardLayout></PrivateRoute>} />
 
           {/* Redirecciones */}
-          <Route path="/" element={<Navigate to="/dashboard" replace />} />
+          <Route path="/" element={<StartRoute />} />
           <Route path="*" element={<NotFound />} />
         </Routes>
       </Suspense>

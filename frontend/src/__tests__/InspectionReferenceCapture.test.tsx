@@ -12,7 +12,7 @@ afterEach(() => {
 
 it.each([
     ['edificio', ModuleEdificio], ['plano', ModuleFotoPlano],
-] as const)('guarda el borrador de %s antes de preparar la foto nativa', async (type, Module) => {
+] as const)('guarda la foto nativa de %s sin prepararla hasta que el inspector pulse Guardar foto', async (type, Module) => {
     const account = `reference-camera-${type}`;
     const onUploadPhoto = vi.fn(async () => {
         const saved = await getFieldDraft<{ caption: string }>(account, 'visita', 'inspection', `caption-${type}`);
@@ -33,6 +33,11 @@ it.each([
     const file = new File(['origen'], 'captura.jpg', { type: 'image/jpeg' });
     fireEvent.change(nativeInput, { target: { files: [file] } });
     expect(await screen.findByText('Foto sin adjuntar: captura.jpg')).toBeInTheDocument();
+    const save = screen.getByRole('button', { name: 'Guardar foto' });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(onUploadPhoto).not.toHaveBeenCalled();
+    fireEvent.click(save);
+    await waitFor(() => expect(onUploadPhoto).toHaveBeenCalledOnce());
     expect(onUploadPhoto).toHaveBeenCalledExactlyOnceWith(type, 'Detalle para la inspección', file);
     await expect(onUploadPhoto.mock.results[0].value).resolves.toBe(false);
 });

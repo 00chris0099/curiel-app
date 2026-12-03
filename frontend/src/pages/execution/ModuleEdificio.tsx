@@ -56,10 +56,11 @@ export const ModuleEdificio = memo(({
 
     const isUploading = isAttaching || busyAction === 'photo-edificio';
     const picker = useInspectionPhotoPicker({
+        accountId,
         scope: JSON.stringify([accountId, inspectionId, 'edificio']),
         canPick: canEdit && draft.ready && !isUploading && !draft.value?.file
             && draft.status !== 'saving' && draft.status !== 'error',
-        onPhoto: file => attach({ caption, file }, true),
+        onPhoto: (file, source) => source === 'camera' ? draft.setValue({ caption, file }) : attach({ caption, file }, true),
     });
 
     const handleDelete = async (photoId: string) => {

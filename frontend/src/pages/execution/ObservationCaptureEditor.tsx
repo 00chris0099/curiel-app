@@ -52,7 +52,7 @@ export function ObservationCaptureEditor({ accountId, inspectionId, areaName, dr
     onSync, onChange, onSave, onClose }: Props) {
     const [marking, setMarking] = useState(false);
     const [showSuggestions, setShowSuggestions] = useState(false);
-    const { url: thumbnail, loading } = useCapturePreview(draft.file, !draftStatus || draftStatus === 'saved');
+    const { url: thumbnail, loading, requestPreview } = useCapturePreview(draft.file, !draftStatus || draftStatus === 'saved');
     const preview = draft.file ? thumbnail : storedPreview;
     const turns = draft.turns ?? 0;
     const marks = draft.marks ?? [];
@@ -67,6 +67,7 @@ export function ObservationCaptureEditor({ accountId, inspectionId, areaName, dr
     const canSave = hasRequiredContent && !descriptionInvalid && !recommendationInvalid;
 
     const picker = useInspectionPhotoPicker({
+        accountId,
         scope: JSON.stringify([accountId, inspectionId, 'observacion', draft.mutationId ?? draft.areaId]),
         canPick: !saving && !draft.informativePhoto && draftStatus !== 'saving' && draftStatus !== 'error',
         replacePrompt: draft.file ? '¿Reemplazar la captura sin guardar? La descripción se conserva.' : undefined,
@@ -153,6 +154,7 @@ export function ObservationCaptureEditor({ accountId, inspectionId, areaName, dr
                         onClick={() => onChange(value => ({ ...value, marks: marks.slice(0, -1) }))}>Deshacer marca</button>}
                     {draft.file && <button type="button" className="btn btn-secondary min-h-10"
                         onClick={() => draft.file && downloadPhotoCopy(draft.file, draft.file.name)}>Guardar original</button>}
+                    {requestPreview && <button type="button" className="btn btn-secondary min-h-10" onClick={requestPreview}>Ver foto</button>}
                 </div>}
                 <fieldset className="min-w-0">
                     <legend className="mb-1 text-xs font-semibold uppercase tracking-wide text-slate-700 dark:text-slate-300">Prioridad</legend>

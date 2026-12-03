@@ -149,7 +149,7 @@ export const InspectionAreaDetail = () => {
     const savingPhoto = useRef(false);
     const [isSavingPhoto, setIsSavingPhoto] = useState(false);
     const pendingPhoto = areaPhotoForm.file;
-    const { url: previewUrl, loading: previewLoading } = useCapturePreview(pendingPhoto, photoDraft.status === 'saved');
+    const { url: previewUrl, loading: previewLoading, requestPreview } = useCapturePreview(pendingPhoto, photoDraft.status === 'saved');
 
     const {
         effectiveOnline: isOnline,
@@ -422,6 +422,7 @@ export const InspectionAreaDetail = () => {
     };
 
     const photoPicker = useInspectionPhotoPicker({
+        accountId,
         scope: JSON.stringify([accountId, id, 'area', areaId]),
         canPick: Boolean(id && areaId && canEditExecutionContent && photoDraft.ready && !isSavingPhoto
             && photoDraft.status !== 'saving' && photoDraft.status !== 'error'
@@ -821,6 +822,7 @@ export const InspectionAreaDetail = () => {
                             </div>
                             {canEditExecutionContent && (
                                 <div className="flex flex-wrap gap-2 p-3">
+                                    {requestPreview && <button type="button" className="btn btn-secondary min-h-11" onClick={requestPreview}>Ver foto</button>}
                                     <button type="button" className="btn btn-secondary min-h-11"
                                         onClick={() => setAreaPhotoForm(form => ({ ...form, quarterTurns: ((form.quarterTurns ?? 0) + 1) % 4 }))}>
                                         Girar 90°
