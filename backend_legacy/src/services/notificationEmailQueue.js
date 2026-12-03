@@ -1,8 +1,10 @@
 const { prisma } = require('../lib/databases');
-const { sendEmail } = require('./emailService');
+const { sendEmail, SMTP_CONFIGURATION_FAILURES } = require('./emailService');
 const { evaluationEmail } = require('../utils/emailTemplates');
 const preferences = require('./notificationPreferenceService');
 const logger = require('../utils/logger');
+const smtpConfigDelay = 30 * 60_000;
+const unconfirmed = (result) => Object.assign(new Error('No se confirmó el correo'), { code: result.code || 'SMTP_NOT_DELIVERED' });
 
 async function processNotificationEmails(now = new Date()) {
     const db = prisma.notificaciones;
@@ -34,7 +36,7 @@ async function processNotificationEmails(now = new Date()) {
                 weekEnd: evaluation.weekEnd, comment: evaluation.notes,
             }) : { subject: entry.title, text: entry.message };
             const result = await sendEmail({ to: user.email, ...content, messageId: '<aviso-' + entry.id + '@curiel.local>' });
-            if (!result.success || result.dryRun) throw new Error('SMTP_NOT_DELIVERED');
+            if (!result.success || result.dryRun) throw unconfirmed(result);
             await db.$transaction(async tx => {
                 const saved = await tx.notification.updateMany({ where, data: { sentAt: new Date(), emailNextAttempt: null } });
                 if (saved.count && evaluationId) {
@@ -42,8 +44,11 @@ async function processNotificationEmails(now = new Date()) {
                 }
             });
         } catch (error) {
-            await db.notification.updateMany({ where, data: { emailNextAttempt: emailAttempts < 8
-                ? new Date(Date.now() + Math.min(360, 2 ** emailAttempts) * 60_000) : null } });
+            const misconfigured = SMTP_CONFIGURATION_FAILURES.includes(error.code);
+            await db.notification.updateMany({ where, data: misconfigured
+                ? { emailAttempts: entry.emailAttempts, emailNextAttempt: new Date(Date.now() + smtpConfigDelay) }
+                : { emailNextAttempt: emailAttempts < 8
+                    ? new Date(Date.now() + Math.min(360, 2 ** emailAttempts) * 60_000) : null } });
             logger.warn('No se confirmó el correo de una notificación', { notificationId: entry.id, emailAttempts, code: error.code });
         }
     }
@@ -65,11 +70,13 @@ async function processClientStatusEmails(now = new Date()) {
         try {
             const result = await sendEmail({ to: entry.recipient, subject: entry.subject, text: entry.body,
                 messageId: '<inspeccion-' + entry.id + '@curiel.local>' });
-            if (!result.success || result.dryRun) throw new Error('SMTP_NOT_DELIVERED');
+            if (!result.success || result.dryRun) throw unconfirmed(result);
             await db.updateMany({ where: { id: entry.id, attempts }, data: { sentAt: new Date() } });
         } catch (error) {
-            await db.updateMany({ where: { id: entry.id, attempts },
-                data: { nextAttempt: new Date(Date.now() + Math.min(360, 2 ** attempts) * 60_000) } });
+            const misconfigured = SMTP_CONFIGURATION_FAILURES.includes(error.code);
+            await db.updateMany({ where: { id: entry.id, attempts }, data: misconfigured
+                ? { attempts: entry.attempts, nextAttempt: new Date(Date.now() + smtpConfigDelay) }
+                : { nextAttempt: new Date(Date.now() + Math.min(360, 2 ** attempts) * 60_000) } });
             logger.warn('No se confirmó el correo de un cambio de estado', { eventId: entry.id, attempts, code: error.code });
         }
     }

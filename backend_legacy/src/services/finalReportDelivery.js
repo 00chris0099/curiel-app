@@ -6,6 +6,7 @@ const { AppError, asyncHandler } = require('../middlewares/errorHandler');
 const logger = require('../utils/logger');
 const reportFileCache = require('./reportFileCache');
 const emailService = require('./emailService');
+const { SMTP_CONFIGURATION_FAILURES } = emailService;
 
 const purpose = 'curiel:final-report:v1';
 const signingKey = () => createHmac('sha256', config.jwt.secret).update(purpose).digest();
@@ -22,6 +23,7 @@ function deliveryStatus(row, now = new Date()) {
     if (!row?.deliveryTo) return { status: 'not_requested', canRetry: false };
     const claimed = row.attempts > 0 && !row.lastFailure && row.nextAttempt > now;
     const status = row.completedAt ? 'sent'
+        : SMTP_CONFIGURATION_FAILURES.includes(row.lastFailure) ? 'failed'
         : claimed ? 'sending'
         : row.attempts >= maxAttempts ? 'failed'
         : 'pending';
@@ -112,7 +114,8 @@ async function archivePdf(row) {
 async function processFinalReports(now = new Date()) {
     const reports = prisma.inspecciones.finalInspectionReport;
     const rows = await reports.findMany({
-        where: { completedAt: null, nextAttempt: { lte: now }, attempts: { lt: maxAttempts } },
+        where: { completedAt: null, nextAttempt: { lte: now }, attempts: { lt: maxAttempts },
+            OR: [{ lastFailure: null }, { lastFailure: { notIn: SMTP_CONFIGURATION_FAILURES } }] },
         orderBy: [{ nextAttempt: 'asc' }, { inspectionId: 'asc' }],
         take: 4,
     });
@@ -140,14 +143,14 @@ async function processFinalReports(now = new Date()) {
                     text: 'Tu informe de inspección está listo. Descárgalo con este enlace privado (vence en 48 horas y no debes compartirlo):\n\n' + link,
                     messageId: '<informe-' + row.inspectionId + '-' + expires.getTime() + '@' + new URL(config.urls.backend).hostname + '>'
                 });
-                if (!result.success || result.dryRun) throw new Error('SMTP_NOT_DELIVERED');
+                if (!result.success || result.dryRun) throw new Error(result.code || 'SMTP_NOT_DELIVERED');
             }
             await reports.updateMany({
                 where: claimed,
                 data: { completedAt: new Date(), lastFailure: null }
             });
         } catch (error) {
-            const lastFailure = ['SMTP_NOT_DELIVERED', 'PUBLIC_HTTPS_REQUIRED', 'PDF_EXPORT_FAILED', 'PDF_ARCHIVE_PENDING']
+            const lastFailure = [...SMTP_CONFIGURATION_FAILURES, 'SMTP_NOT_DELIVERED', 'PUBLIC_HTTPS_REQUIRED', 'PDF_EXPORT_FAILED', 'PDF_ARCHIVE_PENDING']
                 .includes(error.message) ? error.message : 'DELIVERY_RETRY';
             await reports.updateMany({
                 where: claimed,

@@ -3,7 +3,6 @@ import { PhotoInputError } from './unsavedPhotos'
 const maxPhotoBytes = 10 * 1024 * 1024
 const maxAutomaticPreviewPixels = 16_000_000
 const maxPhotoDecodePixels = 24_000_000
-const fieldCameraLongEdge = 1600
 export const photoGalleryAccept = 'image/jpeg,image/png,image/webp,.heic,.heif'
 
 async function imageType(file: File) {
@@ -21,6 +20,19 @@ async function dimensions(file: Blob) {
     if (data.byteLength < 4) return
     if (data.byteLength >= 24 && data.getUint32(0) === 0x89504e47) {
         return { width: data.getUint32(16), height: data.getUint32(20) }
+    }
+    if (data.byteLength >= 30 && data.getUint32(0) === 0x52494646 && data.getUint32(8) === 0x57454250) {
+        const chunk = data.getUint32(12)
+        const uint24 = (offset: number) => data.getUint16(offset, true) + (data.getUint8(offset + 2) << 16)
+        if (chunk === 0x56503858) return { width: 1 + uint24(24), height: 1 + uint24(27) } // VP8X
+        if (chunk === 0x56503820 && uint24(23) === 0x2a019d) { // VP8
+            return { width: data.getUint16(26, true) & 0x3fff, height: data.getUint16(28, true) & 0x3fff }
+        }
+        if (chunk === 0x5650384c && data.getUint8(20) === 0x2f) { // VP8L
+            const bits = data.getUint32(21, true)
+            return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 }
+        }
+        return
     }
     if (data.getUint16(0) !== 0xffd8) return
     for (let index = 2; index + 4 < data.byteLength;) {
@@ -61,7 +73,7 @@ export async function createCaptureThumbnail(file: File): Promise<Blob | undefin
     }
     const size = await dimensions(file)
     // Resize options do not guarantee that a mobile decoder avoids the full source allocation.
-    if (size && size.width * size.height > maxAutomaticPreviewPixels) return
+    if (!size?.width || !size.height || size.width * size.height > maxAutomaticPreviewPixels) return
     const bitmap = await createImageBitmap(file, bitmapOptions(size, 640, 480, 'low'))
     const canvas = document.createElement('canvas')
     try {
@@ -76,26 +88,6 @@ export async function createCaptureThumbnail(file: File): Promise<Blob | undefin
             bitmap.close()
         }
         return (await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.75))) ?? undefined
-    } finally {
-        canvas.width = 0
-        canvas.height = 0
-    }
-}
-
-export async function captureVideoPhoto(video: HTMLVideoElement): Promise<File> {
-    const { videoWidth, videoHeight } = video
-    if (!videoWidth || !videoHeight || video.readyState < 2) throw new Error('La cámara aún no tiene una imagen disponible')
-    const ratio = Math.min(1, fieldCameraLongEdge / Math.max(videoWidth, videoHeight))
-    const canvas = document.createElement('canvas')
-    canvas.width = Math.max(1, Math.round(videoWidth * ratio))
-    canvas.height = Math.max(1, Math.round(videoHeight * ratio))
-    try {
-        const context = canvas.getContext('2d')
-        if (!context) throw new Error('No se pudo capturar la imagen')
-        context.drawImage(video, 0, 0, canvas.width, canvas.height)
-        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9))
-        if (!blob) throw new Error('No se pudo guardar la imagen capturada')
-        return new File([blob], `captura-${Date.now()}.jpg`, { type: 'image/jpeg' })
     } finally {
         canvas.width = 0
         canvas.height = 0
@@ -121,6 +113,7 @@ export function unrotatePhotoPoint({ x, y }: PhotoPoint, quarterTurns: number): 
 async function convertToJpeg(file: File, quarterTurns: number, marks: readonly PhotoPoint[]) {
     let source: ImageBitmap | HTMLImageElement | undefined
     let url: string | undefined
+    let canvas: HTMLCanvasElement | undefined
     try {
         source = await createBoundedBitmap(file, 2400, 1600, 'medium').catch(() => undefined)
     } catch { /* Older browsers can decode through the image element instead. */ }
@@ -135,7 +128,7 @@ async function convertToJpeg(file: File, quarterTurns: number, marks: readonly P
             source = image
         }
         const ratio = Math.min(1, 2400 / Math.max(source.width, source.height))
-        const canvas = document.createElement('canvas')
+        const output = canvas = document.createElement('canvas')
         const width = Math.max(1, Math.round(source.width * ratio))
         const height = Math.max(1, Math.round(source.height * ratio))
         const rotation = getPhotoRotation(width, height, quarterTurns)
@@ -163,12 +156,16 @@ async function convertToJpeg(file: File, quarterTurns: number, marks: readonly P
             source.close()
             source = undefined
         }
-        const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.88))
+        const blob = await new Promise<Blob | null>(resolve => output.toBlob(resolve, 'image/jpeg', 0.88))
         if (!blob || blob.size > maxPhotoBytes) throw new Error('La imagen excede el tamaño permitido')
         return new File([blob], file.name.replace(/\.[^.]+$/, '') + '.jpg', { type: 'image/jpeg', lastModified: file.lastModified })
     } finally {
         if (source && 'close' in source) source.close()
         if (url) URL.revokeObjectURL(url)
+        if (canvas) {
+            canvas.width = 0
+            canvas.height = 0
+        }
     }
 }
 
@@ -177,7 +174,7 @@ export async function prepareInspectionPhoto(file: File, quarterTurns = 0, marks
     if (!type) throw new PhotoInputError('La captura no está en un formato admitido. Usa JPG, PNG o WebP; puedes conservar el original.')
     const size = await dimensions(file)
     if (size && size.width * size.height > maxPhotoDecodePixels) {
-        throw new PhotoInputError('Esta foto tiene demasiada resolución para procesarla sin riesgo en el teléfono. Conserva el original y vuelve a tomarla con la cámara de CURIEL o adjunta una copia más pequeña.')
+        throw new PhotoInputError('Esta foto tiene demasiada resolución para procesarla sin riesgo en el teléfono. Conserva el original y toma otra con menor resolución (por ejemplo, 12 MP) o adjunta una copia más pequeña desde Galería.')
     }
     const oversized = size && size.width * size.height > 12_000_000
     if (type === 'heif' || file.size > maxPhotoBytes || oversized || quarterTurns % 4 !== 0 || marks.length) {

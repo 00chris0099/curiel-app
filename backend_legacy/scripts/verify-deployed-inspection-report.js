@@ -208,7 +208,7 @@ async function verifyDeployment(options, { bearer, emailLink, fetcher = fetch, w
     check(/<body\b[^>]*\bdata-report-brand="depainspect"/i.test(html) && html.includes('aria-label="DEPAINSPECT"'),
         'La vista previa no incluye la marca DEPAINSPECT.');
     const galleries = [...html.matchAll(/<section class="page gallery"[^>]*>([\s\S]*?)<\/section>/g)]
-        .map(([, page]) => (page.match(/<figure class="ob">/g) || []).length);
+        .map(([, page]) => (page.match(/<figure\s+class="ob"(?:\s[^>]*)?>/g) || []).length);
     check(galleries.includes(6) && galleries.every(count => count >= 1 && count <= 6),
         'La inspección debe tener una hoja de galería con seis fotos y ninguna con más de seis.');
 

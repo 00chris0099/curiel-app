@@ -2,9 +2,11 @@ import axios from 'axios'
 import { getApiErrorMessage, isNetworkError } from '../api/axios'
 import { assertSessionCurrent, currentSession } from '../auth/sessionIdentity'
 import authService from './auth.service'
+import { syncTransportAvailable } from './connectivity'
 import inspectionService from './inspection.service'
 import { areaFields, observationFields, photoFields } from '../utils/offlineEdits'
 import { hasUnsavedPhotos } from '../utils/unsavedPhotos'
+import { normalizeReportText, reportTextErrorCode, reportTextFields, reportTextState, summaryTextFields, type ReportTextField } from '../utils/reportTextLimits'
 import {
     acknowledgeSyncItem,
     getPendingQueueItems,
@@ -19,6 +21,9 @@ import {
 } from '../utils/offlineDb'
 
 class OriginalNotConfirmed extends Error {}
+class ConnectionPaused extends Error {
+    constructor() { super('La conexión cambió. Los cambios pendientes siguen guardados en este teléfono.') }
+}
 
 class OfflineReviewRequired extends Error {
     readonly code = 'OFFLINE_REVIEW_REQUIRED'
@@ -33,6 +38,28 @@ const resolveId = async (accountId: string, id?: string) => {
 
 export const needsOfflineReview = (item: OfflineSyncItem) =>
     item.errorCode === 'EXECUTION_EDIT_CONFLICT' || item.errorCode === 'OFFLINE_REVIEW_REQUIRED'
+
+export function pendingReportTextFields(item: OfflineSyncItem) {
+    if (item.errorCode !== reportTextErrorCode || !('data' in item)) return []
+    const keys: readonly ReportTextField[] = item.entityType === 'observation' ? ['description', 'recommendation']
+        : item.entityType === 'photo' ? ['caption']
+            : item.entityType === 'summary' || item.entityType === 'completion' ? summaryTextFields : []
+    const data = item.data as Record<string, unknown>
+    return keys.flatMap(field => {
+        const value = data[field]
+        const { kind, label } = reportTextFields[field]
+        return typeof value === 'string' && (item.textLimitFields?.length ? item.textLimitFields.includes(field) : reportTextState(kind, value).invalid)
+            ? [{ field, kind, label, value }] : []
+    })
+}
+
+function extractTextLimitFields(details: unknown): ReportTextField[] | undefined {
+    if (!Array.isArray(details)) return
+    return details.flatMap(item => {
+        const field: unknown = item?.field
+        return typeof field === 'string' && Object.hasOwn(reportTextFields, field) ? [field as ReportTextField] : []
+    })
+}
 
 type ConflictValue = string | number | boolean | null
 export type OfflineConflictReview = {
@@ -96,7 +123,11 @@ async function getConflictReview(accountId: string, item: OfflineSyncItem): Prom
 }
 
 async function sendItem(accountId: string, item: OfflineSyncItem, assertActive: () => void): Promise<SyncReceipt> {
-    const send = <T>(request: () => Promise<T>) => { assertActive(); return request() }
+    const send = <T>(request: () => Promise<T>) => {
+        assertActive()
+        if (!syncTransportAvailable()) throw new ConnectionPaused()
+        return request()
+    }
     const id = item.inspectionId
     const deleteVersion = async () => {
         const known = item.action === 'delete' && (item.expectedUpdatedAt || (item.targetId?.startsWith('local-')
@@ -232,24 +263,26 @@ function withSyncLock<T>(accountId: string, action: (assertActive: () => void) =
     return task
 }
 
-async function runSync(accountId: string, assertActive: () => void, inspectionId?: string, automatic = false): Promise<SyncResult[]> {
+async function runSync(accountId: string, assertActive: () => void, inspectionId?: string, automatic = false, retryAfterReconnect = false): Promise<SyncResult[]> {
     const results: SyncResult[] = []
     const deferred = new Set<string>()
     const pausedInspections = new Set<string>()
     for (;;) {
         assertActive()
+        if (!syncTransportAvailable()) return results
         const queue = await getPendingQueueItems(accountId, inspectionId)
         if (!queue.length) break
         let progressed = false
         const ordered = queue.sort((left, right) => rank(left) - rank(right))
         const waiting: OfflineSyncItem[] = []
         for (const item of ordered) {
+            if (!syncTransportAvailable()) return results
             if (pausedInspections.has(item.inspectionId) || deferred.has(item.id) || waiting.some(prior => linkedTo(item, prior))) {
                 waiting.push(item)
                 continue
             }
-            if (needsOfflineReview(item)
-                || (automatic && item.syncStatus === 'failed' && (!item.nextRetryAt || item.nextRetryAt > Date.now()))) {
+            if (needsOfflineReview(item) || (item.errorCode === reportTextErrorCode && pendingReportTextFields(item).length > 0)
+                || (automatic && item.syncStatus === 'failed' && (!item.nextRetryAt || (!retryAfterReconnect && item.nextRetryAt > Date.now())))) {
                 waiting.push(item)
                 continue
             }
@@ -270,6 +303,7 @@ async function runSync(accountId: string, assertActive: () => void, inspectionId
                 results.push({ id: item.id, success: true })
             } catch (error) {
                 assertActive()
+                if (error instanceof ConnectionPaused) return results
                 if (item.action === 'delete' && axios.isAxiosError(error) && error.response?.status === 404
                     && error.response.data?.error?.code === missingDeleteCode[item.entityType]) {
                     await acknowledgeSyncItem(accountId, item, { deletedId: await resolveId(accountId, item.targetId) })
@@ -297,6 +331,8 @@ async function runSync(accountId: string, assertActive: () => void, inspectionId
                 const attempts = (item.attempts ?? 0) + 1
                 await updateSyncQueueItem(accountId, item.id, {
                     syncStatus: 'failed', errorMessage: message, errorCode: typeof code === 'string' ? code : null,
+                    textLimitFields: code === reportTextErrorCode && axios.isAxiosError(error)
+                        ? extractTextLimitFields(error.response?.data?.error?.details) : undefined,
                     attempts, nextRetryAt: transient ? Date.now() + Math.min(120_000, 2000 * 2 ** Math.min(attempts, 6)) : undefined,
                 })
                 waiting.push(item)
@@ -311,9 +347,31 @@ async function runSync(accountId: string, assertActive: () => void, inspectionId
 }
 
 export default {
-    syncPendingInspectionChanges: (accountId: string, inspectionId?: string, forceSync = true, automatic = false) =>
-        forceSync ? withSyncLock(accountId, (assertActive) => runSync(accountId, assertActive, inspectionId, automatic)) : Promise.resolve([]),
+    syncPendingInspectionChanges: (accountId: string, inspectionId?: string, forceSync = true, automatic = false, retryAfterReconnect = false) =>
+        forceSync ? withSyncLock(accountId, (assertActive) => runSync(accountId, assertActive, inspectionId, automatic, retryAfterReconnect)) : Promise.resolve([]),
     getConflictReview,
+    correctReportText: (accountId: string, original: OfflineSyncItem, values: Partial<Record<ReportTextField, string>>) =>
+        withSyncLock(accountId, async () => {
+            const item = (await getPendingQueueItems(accountId, original.inspectionId)).find(value => value.id === original.id)
+            if (!item || !('data' in item) || item.updatedAt !== original.updatedAt || item.errorCode !== reportTextErrorCode) {
+                throw new Error('El cambio pendiente varió. Vuelve a abrirlo para corregir su texto.')
+            }
+            const fields = pendingReportTextFields(item)
+            if (!fields.length) throw new Error('No se encontraron los campos que requieren corrección.')
+            const data = { ...item.data }
+            const edits: Partial<Record<ReportTextField, string | null>> = {}
+            for (const { field, kind, label } of fields) {
+                const text = values[field]
+                if (text === undefined || reportTextState(kind, text).invalid) {
+                    throw new Error(`${label}: revisa la longitud antes de guardar.`)
+                }
+                edits[field] = normalizeReportText(text) || null
+            }
+            await updateSyncQueueItem(accountId, item.id, {
+                data: { ...data, ...edits }, syncStatus: 'pending', errorCode: null, errorMessage: null, textLimitFields: undefined,
+                nextRetryAt: undefined, attempts: 0,
+            } as Partial<OfflineSyncItem>)
+        }),
     confirmConflictReview: (accountId: string, review: OfflineConflictReview) =>
         withSyncLock(accountId, async () => {
             const item = (await getPendingQueueItems(accountId, review.item.inspectionId)).find(value => value.id === review.item.id)
@@ -339,6 +397,7 @@ export default {
                 throw new Error('Todavía hay cambios que deben sincronizarse antes de cerrar la inspección')
             }
             assertActive()
+            if (!syncTransportAvailable()) throw new ConnectionPaused()
             return action()
         }),
 }

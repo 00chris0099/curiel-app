@@ -9,7 +9,11 @@ interface ConnectionStatusProps {
 }
 
 const ConnectionStatus = ({ pendingCount, onSyncNow, isSyncing }: ConnectionStatusProps) => {
-    const { isOnline, toggleManualOnline, effectiveOnline } = useOnlineStatus();
+    const { connectivity, isOnline, toggleManualOnline, effectiveOnline } = useOnlineStatus();
+    const hint = connectivity === 'checking' ? 'Comprobando conexión con el servidor.'
+        : connectivity === 'unreachable' ? 'El servidor no responde. Los cambios se guardan en este teléfono.'
+        : connectivity === 'no-link' ? 'Sin conexión. Espera a que vuelva la señal.'
+        : effectiveOnline ? 'Conectado al servidor' : 'Modo sin conexión activado manualmente';
 
     return (
         <div className="flex items-center gap-2">
@@ -17,7 +21,7 @@ const ConnectionStatus = ({ pendingCount, onSyncNow, isSyncing }: ConnectionStat
                 type="button"
                 onClick={toggleManualOnline}
                 disabled={!isOnline}
-                title={isOnline ? undefined : 'Sin conexión. Espera a que vuelva la señal.'}
+                title={hint}
                 className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:cursor-not-allowed ${
                     effectiveOnline
                         ? 'bg-emerald-500 focus:ring-emerald-400'
@@ -26,6 +30,7 @@ const ConnectionStatus = ({ pendingCount, onSyncNow, isSyncing }: ConnectionStat
                 role="switch"
                 aria-checked={effectiveOnline}
                 aria-label="Modo online/offline"
+                aria-description={hint}
             >
                 <span
                     className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${

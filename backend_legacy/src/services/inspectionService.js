@@ -4,6 +4,7 @@ const notificationService = require('./notificationService');
 const inspectionReportService = require('./inspectionReportService');
 const inspectionExecutionService = require('./inspectionExecutionService');
 const logger = require('../utils/logger');
+const { declaredSquareMeters } = require('../utils/wallMeasurements');
 
 const inspectionStatuses = ['pendiente', 'en_proceso', 'lista_revision', 'finalizada', 'cancelada', 'reprogramada'];
 
@@ -223,12 +224,20 @@ class InspectionService {
             data.inspectorId = updateData.inspectorId;
         }
 
-        const updated = await prisma.inspecciones.inspection.updateMany({
-            where: { id: inspectionId, updatedAt: inspection.updatedAt, status: { notIn: ['finalizada', 'cancelada'] } },
-            data
-        });
-        if (!updated.count) throw new AppError('La inspección cambió. Vuelve a cargarla.', 409, 'STATUS_CONFLICT');
-        return prisma.inspecciones.inspection.findUnique({ where: { id: inspectionId } });
+        const update = async (db, recalculate = false) => {
+            const updated = await db.inspection.updateMany({
+                where: { id: inspectionId, updatedAt: inspection.updatedAt, status: { notIn: ['finalizada', 'cancelada'] } },
+                data
+            });
+            if (!updated.count) throw new AppError('La inspección cambió. Vuelve a cargarla.', 409, 'STATUS_CONFLICT');
+            if (recalculate) await inspectionExecutionService.refreshAreaMeasurements(inspectionId, db);
+            return db.inspection.findUnique({ where: { id: inspectionId } });
+        };
+        if (data.notes !== undefined && declaredSquareMeters(data.notes) !== declaredSquareMeters(inspection.notes)) {
+            // UPDATE holds the inspection row lock until both the new total and the derived area commit.
+            return prisma.inspecciones.$transaction(tx => update(tx, true));
+        }
+        return update(prisma.inspecciones);
     }
 
     async updateInspectionStatus(inspectionId, statusData, userId, userRole, isMasterAdmin = false) {
@@ -311,6 +320,8 @@ class InspectionService {
             }
             if (newStatus === 'finalizada') {
                 await inspectionExecutionService.assertRequiredReportPhotos(inspectionId, tx);
+                await inspectionExecutionService.confirmWallMeasurement(inspectionId, userId, tx);
+                await inspectionExecutionService.refreshAreaMeasurements(inspectionId, tx);
                 const approval = await tx.inspectionSummary.updateMany({
                     where: { inspectionId, reportStatus: { in: ['listo_para_revision', 'aprobado'] } },
                     data: { reportStatus: 'aprobado' }

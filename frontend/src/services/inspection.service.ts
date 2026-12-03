@@ -1,6 +1,6 @@
 import axios from 'axios';
 import apiClient from '../api/axios';
-import { downloadInspectionExport, inspectionReportPath, ReportVersionChangedError, type ReportDownloadOptions } from './reportExport';
+import { downloadInspectionExport, inspectionReportPath, retryReportPreview, ReportVersionChangedError, type ReportDownloadOptions } from './reportExport';
 import type {
     Inspection,
     InspectionArea,
@@ -9,6 +9,7 @@ import type {
     InspectionPhoto,
     InspectionObservation,
     InspectionStats,
+    InspectionConclusionDraft,
     InspectionReportDelivery,
     InspectionReportPreparation,
     InspectionReportReissue,
@@ -144,6 +145,24 @@ const inspectionService = {
     async retryReportPreparation(id: string): Promise<InspectionReportPreparation> {
         const { data } = await apiClient.post<ApiResponse<InspectionReportPreparation>>(`/inspections/${id}/report/preparation/retry`, undefined, { timeout: 10_000 });
         if (!data.data) throw new Error('No se pudo confirmar la solicitud de preparación.');
+        return data.data;
+    },
+
+    async getConclusionDraft(id: string, signal?: AbortSignal): Promise<InspectionConclusionDraft> {
+        const { data } = await apiClient.get<ApiResponse<InspectionConclusionDraft>>(`/inspections/${id}/report/conclusion`, { signal, timeout: 10_000 });
+        if (!data.data) throw new Error('No se pudo consultar la conclusión.');
+        return data.data;
+    },
+
+    async prepareConclusionDraft(id: string, signal?: AbortSignal): Promise<InspectionConclusionDraft> {
+        const { data } = await apiClient.post<ApiResponse<InspectionConclusionDraft>>(`/inspections/${id}/report/conclusion/prepare`, undefined, { signal, timeout: 10_000 });
+        if (!data.data) throw new Error('No se pudo solicitar la propuesta de conclusión.');
+        return data.data;
+    },
+
+    async saveReviewedConclusion(id: string, revision: string, generalConclusion: string, signal?: AbortSignal): Promise<InspectionConclusionDraft> {
+        const { data } = await apiClient.put<ApiResponse<InspectionConclusionDraft>>(`/inspections/${id}/report/conclusion`, { revision, generalConclusion }, { signal, timeout: 10_000 });
+        if (!data.data) throw new Error('No se pudo confirmar el guardado de la conclusión.');
         return data.data;
     },
 
@@ -341,11 +360,14 @@ const inspectionService = {
     },
 
     async previewReport(id: string, signal?: AbortSignal, reissueVersion?: string): Promise<{ html: string; version: string }> {
-        const response = await apiClient.get<string>(`${inspectionReportPath(id, reissueVersion)}/preview`, {
+        const response = await retryReportPreview(() => apiClient.get<string>(`${inspectionReportPath(id, reissueVersion)}/preview`, {
             responseType: 'text',
-            timeout: 20000,
+            timeout: 10000,
             signal,
-        });
+        }), signal);
+        if (!String(response.headers['content-type'] || '').toLowerCase().startsWith('text/html')) {
+            throw new Error('El servidor no devolvió una vista previa válida.');
+        }
         const version = response.headers['x-report-version'];
         if (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version)) {
             throw new Error('El servidor no devolvió una versión válida del informe.');

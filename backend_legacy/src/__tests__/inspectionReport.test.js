@@ -8,10 +8,11 @@ const reportFileCache = require('../services/reportFileCache');
 const config = require('../config');
 const { buildInspectionReportHtml, buildReportModel } = require('../pdf/inspectionReportTemplate');
 const { CORPORATE_LAYOUT_ID } = require('../pdf/historical/inspectionReportLayoutA4');
-const { HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V1 } = require('../pdf/inspectionReportTemplateHtml');
+const { HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V1, DEPAINSPECT_LAYOUT_V2, DEPAINSPECT_LAYOUT_V3 } = require('../pdf/inspectionReportTemplateHtml');
+const { paginateFindingDetails } = require('../pdf/inspectionEvidenceLayout');
 const { loadReportMedia, previewImageUrl } = require('../pdf/reportMedia');
 const { buildInspectionReportDocx } = require('../pdf/inspectionReportDocx');
-const { sampleReport } = require('./fixtures/inspectionReport');
+const { sampleReport, detailedReportFixture } = require('./fixtures/inspectionReport');
 const { versionReport } = reportService;
 const { ReportJobQueue } = reportQueue;
 
@@ -321,7 +322,7 @@ test('DEPAINSPECT v2 pone primero los hallazgos prioritarios y conserva la princ
     report.photos[2].caption = 'INFORMATIVA GENERAL';
     const gallery = html => html.split('<section').find(part => part.includes('class="page gallery"'));
     const hero = html => html.split('<section').find(part => part.includes('class="page hero"'));
-    const current = buildInspectionReportHtml({ ...report, layoutVersion: DEPAINSPECT_LAYOUT_ID }, { preview: true });
+    const current = buildInspectionReportHtml({ ...report, layoutVersion: DEPAINSPECT_LAYOUT_V2 }, { preview: true });
     const previous = buildInspectionReportHtml({ ...report, layoutVersion: DEPAINSPECT_LAYOUT_V1 }, { preview: true, archived: true });
     const cards = gallery(current);
     expect(cards.match(/class="ob"/g)).toHaveLength(6);
@@ -332,6 +333,100 @@ test('DEPAINSPECT v2 pone primero los hallazgos prioritarios y conserva la princ
     expect(ordered.every((item, index) => cards.includes(item) && (!index || cards.indexOf(ordered[index - 1]) < cards.indexOf(item)))).toBe(true);
     expect(gallery(previous).indexOf('INFORMATIVA GENERAL')).toBeLessThan(gallery(previous).indexOf('CRITICA UNO'));
     expect(previous).toContain('aria-label="DEPAINSPECT"');
+});
+
+test('PDF y Word vigentes comparten 3×2, referencias y prioridad, y cierran con conclusiones y firmas', async () => {
+    const report = await detailedReportFixture();
+    const model = buildReportModel(report);
+    const [area] = model.evidence.sections;
+    expect(area.hero).toMatchObject({ reference: 'Hallazgo 02', number: '02', badge: ['Grave', 'grave', expect.any(String)] });
+    expect(area.galleries.map(cards => cards.length)).toEqual([6, 1]);
+    expect(area.galleries[0].map(card => card.number)).toEqual(['01', '03', '04', '05', '06', '07']);
+    const [first, second] = area.detail;
+    expect(second.paragraphs).toEqual([report.observations[0].description, 'Recomendación: Revisar el sellado antes de pintar.']);
+    expect(first.paragraphs).toContain('Nota de foto: Vista del desnivel junto a la conexión. Nota única de la foto.');
+    const slices = paginateFindingDetails(area.detail).flat().filter(entry => entry.id === first.id);
+    expect(slices.length).toBeGreaterThan(1);
+    expect(slices.map(entry => entry.text).join('')).toBe(first.paragraphs.join('\n\n'));
+    expect(slices.filter(entry => !entry.continued)).toHaveLength(1);
+    const media = await loadReportMedia(report, model);
+    const html = buildInspectionReportHtml(report, { media });
+    expect(html.match(/class="page gallery"/g)).toHaveLength(2);
+    expect(html.match(/id="hallazgo-01"/g)).toHaveLength(1);
+    expect(html).toContain('href="#hallazgo-01">Ver observación 01');
+    expect(html).not.toContain('Detalle de los hallazgos');
+    expect(html.lastIndexOf('class="page gallery"')).toBeLessThan(html.indexOf('class="page closing-v3"'));
+    expect(html).toContain('Hallazgo 01 (continuación)');
+    expect(html).toContain('FIN DEL HALLAZGO HISTÓRICO');
+    expect(html.match(/Revisar el sellado antes de pintar\./g)).toHaveLength(1);
+    expect(html).not.toContain('Tipo: acabados');
+    const parts = docxParts(await buildInspectionReportDocx(report, media));
+    const xml = parts.get('word/document.xml').toString('utf8');
+    expect(xml.match(/<w:tbl>/g)).toHaveLength(7);
+    expect(xml).toContain('w:anchor="hallazgo_01"');
+    expect(xml).toContain('w:name="hallazgo_01"');
+    expect(xml).toContain('FIN DEL HALLAZGO HISTÓRICO');
+    expect(xml.match(/Revisar el sellado antes de pintar\./g)).toHaveLength(1);
+    expect(xml).not.toContain('altChunk');
+    expect(xml).not.toContain('Detalle de los hallazgos');
+    expect(xml).toContain('Estado del inmueble: Atención inmediata');
+    expect(xml).not.toContain('Visto bueno del administrador');
+    expect(xml).not.toContain('CAP:');
+    expect(html).toContain('class="page closing-v3"');
+    expect(html).toContain('class="page signatures-v3"');
+    expect(html).not.toContain('<h3>Recomendaciones</h3>');
+    const signatures = html.split('<section').find(part => part.includes('class="page signatures-v3"'));
+    expect(signatures.match(/alt="Firma del (inspector|administrador)"/g)).toHaveLength(2);
+    expect(signatures).not.toContain('class="line"');
+    const old = { ...report, layoutVersion: DEPAINSPECT_LAYOUT_V2 };
+    expect(buildInspectionReportHtml(old, { preview: true, archived: true })).not.toContain('href="#hallazgo-01"');
+    expect(versionReport(old)).not.toBe(versionReport(report));
+}, 30000);
+
+test('centra fachada y coloca la nota de muros y vanos después del plano en ambos formatos', async () => {
+    const report = await detailedReportFixture();
+    const model = buildReportModel(report);
+    const heading = 'Observaciones de muros y vanos';
+    const media = await loadReportMedia(report, model);
+    const matches = (html, part) => html.split('<section').find(section => section.includes(`class="page ${part}"`));
+    for (const html of [buildInspectionReportHtml(report, { preview: true }), buildInspectionReportHtml(report, { media })]) {
+        expect(matches(html, 'cover')).toContain('<h2 class="facade-title">FACHADA DE EDIFICIO</h2>');
+        expect(matches(html, 'cover')).not.toContain('Ubicación del inmueble');
+        const metrics = matches(html, 'metric');
+        expect(metrics.indexOf('alt="Plano del inmueble"')).toBeLessThan(metrics.indexOf(heading));
+        expect(metrics).toContain(report.summary.metricNotes);
+    }
+    const xml = docxParts(await buildInspectionReportDocx(report, media)).get('word/document.xml').toString('utf8');
+    const facadeXml = xml.match(/<w:p>(?:(?!<\/w:p>).)*FACHADA DE EDIFICIO(?:(?!<\/w:p>).)*<\/w:p>/)?.[0];
+    expect(facadeXml).toContain('w:val="center"');
+    expect(xml.indexOf('name="Plano del inmueble"')).toBeGreaterThan(-1);
+    expect(xml.indexOf('name="Plano del inmueble"')).toBeLessThan(xml.indexOf(heading));
+
+    const archived = { ...report, layoutVersion: DEPAINSPECT_LAYOUT_V3 };
+    const oldHtml = buildInspectionReportHtml(archived, { preview: true, archived: true });
+    expect(oldHtml).toContain('<h2>Ubicación del inmueble</h2>');
+    expect(oldHtml).not.toContain(heading);
+    expect(versionReport(archived)).not.toBe(versionReport(report));
+});
+
+test('conserva íntegra una nota métrica larga en su sección y no dibuja un bloque si no hay nota', async () => {
+    const report = await sampleReport();
+    report.layoutVersion = DEPAINSPECT_LAYOUT_ID;
+    const heading = 'Observaciones de muros y vanos';
+    report.summary.metricNotes = '   ';
+    expect(buildInspectionReportHtml(report, { preview: true })).not.toContain(heading);
+    report.summary.metricNotes = Array.from({ length: 55 }, (_, i) => `Línea métrica ${i + 1} con contenido registrado por el inspector.`).join('\n');
+    const model = buildReportModel(report);
+    expect(model.metricLayout.continued.length).toBeGreaterThan(1);
+    expect([model.metricLayout.initial, ...model.metricLayout.continued].join('')).toBe(report.summary.metricNotes);
+    const html = buildInspectionReportHtml(report, { preview: true });
+    expect(html).toContain(`<h3>${heading} (continuación)</h3>`);
+    expect(html.indexOf('Línea métrica 55')).toBeLessThan(html.indexOf('class="page hero"'));
+    expect(html.match(/Línea métrica 55/g)).toHaveLength(1);
+    const media = await loadReportMedia(report, model);
+    const xml = docxParts(await buildInspectionReportDocx(report, media)).get('word/document.xml').toString('utf8');
+    expect(xml).toContain(`${heading} (continuación)`);
+    expect(xml.match(/Línea métrica 55/g)).toHaveLength(1);
 });
 
 test('la vista previa sigue disponible aunque un origen de imagen no sea válido', async () => {

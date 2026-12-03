@@ -59,9 +59,13 @@ if (config.server.env === 'development') {
 }
 
 // Rate limiting — por usuario (ID decodificado) o por IP como fallback
+const healthPath = `/${config.server.apiVersion}/health`;
+const isHealth = req => req.path === healthPath && ['GET', 'HEAD'].includes(req.method);
+const healthLimiter = rateLimit({ windowMs: 60_000, max: 90 });
 const limiter = rateLimit({
     windowMs: config.rateLimit.windowMs,
     max: config.rateLimit.maxRequests,
+    skip: isHealth,
     keyGenerator: (req) => {
         const authHeader = req.headers.authorization;
         if (authHeader && authHeader.startsWith('Bearer ')) {
@@ -79,6 +83,7 @@ const limiter = rateLimit({
         message: 'Demasiadas solicitudes, intenta de nuevo mas tarde'
     }
 });
+app.use('/api', (req, res, next) => isHealth(req) ? healthLimiter(req, res, next) : next());
 app.use('/api', limiter);
 
 // Metrics middleware

@@ -2,14 +2,8 @@ import axios, { type InternalAxiosRequestConfig } from 'axios';
 import { reportError } from '../utils/monitoring';
 import authService from '../services/auth.service';
 import { currentSession, isSessionCurrent } from '../auth/sessionIdentity';
-
-declare global {
-    interface Window {
-        __APP_CONFIG__?: {
-            VITE_API_URL?: string;
-        };
-    }
-}
+import { requestConnectionCheck } from '../services/connectivity';
+import { publicApiUrl } from './runtimeUrl';
 
 type ApiErrorPayload = {
     message?: string;
@@ -51,12 +45,7 @@ export const isNetworkError = (error: unknown): boolean => {
 export const canUseOfflineSnapshot = (error: unknown) =>
     isNetworkError(error) || (axios.isAxiosError(error) && (error.response?.status ?? 0) >= 500);
 
-const normalizeApiUrl = (value?: string) => value?.trim().replace(/\/+$/, '');
-
-const runtimeApiUrl = normalizeApiUrl(window.__APP_CONFIG__?.VITE_API_URL) || normalizeApiUrl(import.meta.env.VITE_API_URL);
-const API_URL_KEY = 'curiel-public-api-url';
-if (runtimeApiUrl) localStorage.setItem(API_URL_KEY, runtimeApiUrl);
-const API_URL = runtimeApiUrl || localStorage.getItem(API_URL_KEY);
+const API_URL = publicApiUrl();
 
 if (!API_URL) {
     throw new Error('VITE_API_URL no esta configurado');
@@ -137,6 +126,7 @@ api.interceptors.response.use(
         if (isNetworkError(error)) {
             error.isNetworkError = true;
         }
+        if (error.isNetworkError || [502, 503, 504].includes(error.response?.status)) requestConnectionCheck();
 
         if (error.response && error.response.status === 429) {
             const retryAfter = error.response.headers?.['retry-after'];

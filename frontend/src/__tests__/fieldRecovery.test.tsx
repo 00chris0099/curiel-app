@@ -1,11 +1,13 @@
 // @vitest-environment jsdom
-import { expect, it } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import 'fake-indexeddb/auto';
+import { expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { useInspectionSteps } from '../hooks/useInspectionSteps';
 import { bitmapOptions } from '../utils/inspectionPhotoInput';
-import { wallRemainder } from '../utils/wallMeasurements';
+import { calculateWallMeasurement } from '../utils/wallMeasurements';
 import { captureDraftHasChanges } from '../utils/captureDraftChanges';
+import { ModuleAreas } from '../pages/execution/ModuleAreas';
 import type { InspectionArea } from '../types';
 
 function Journey() {
@@ -37,9 +39,26 @@ it('Atrás vuelve al ambiente, luego a observaciones, sin salir a inspecciones',
 
 it('distingue una diferencia negativa de una medida cero válida', () => {
     const areas = [{ name: 'Cocina', calculatedAreaM2: 30.25 }, { name: 'Muros y vanos', calculatedAreaM2: 2 }] as InspectionArea[];
-    expect(wallRemainder(20, areas)).toBe(-10.25);
-    expect(wallRemainder(30.25, areas)).toBe(0);
-    expect(wallRemainder(35.5, areas)).toBe(5.25);
+    expect(calculateWallMeasurement(20, areas)).toMatchObject({ state: 'excess', difference: -10.25 });
+    expect(calculateWallMeasurement(30.25, areas)).toMatchObject({ state: 'ready', difference: 0 });
+    expect(calculateWallMeasurement(35.5, areas)).toMatchObject({ state: 'ready', difference: 5.25 });
+});
+
+it('avisa la diferencia mientras se edita el ambiente, antes de guardar', async () => {
+    const update = vi.fn();
+    render(<ModuleAreas accountId="live-wall-inspector" inspectionId="live-wall-visit"
+        areas={[{ id: 'sala', name: 'SALA', category: 'social', status: 'pendiente', calculatedAreaM2: 43.25 }] as InspectionArea[]}
+        totalSquareMeters={50} busyAction={null} canEdit getEntitySyncState={() => 'synced'}
+        onCreateDefaultAreas={vi.fn()} onCreateArea={vi.fn()} onUpdateArea={update} onDeleteArea={vi.fn()} />);
+    const edit = screen.getByRole('button', { name: /^SALA/ });
+    await waitFor(() => expect(edit).toBeEnabled());
+    fireEvent.click(edit);
+    const size = screen.getByRole('spinbutton', { name: 'Metros cuadrados' });
+    fireEvent.change(size, { target: { value: '53.99' } });
+    expect(screen.getByRole('status')).toHaveTextContent(/superan el área declarada por 3[.,]99 m²/);
+    fireEvent.change(size, { target: { value: '50' } });
+    expect(screen.getByRole('status')).toHaveTextContent(/Cálculo automático: 0[.,]00 m²/);
+    expect(update).not.toHaveBeenCalled();
 });
 
 it('limita la decodificación de una foto grande y no agranda una pequeña', () => {

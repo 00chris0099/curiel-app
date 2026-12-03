@@ -682,6 +682,17 @@ export type InspectionReportPreparation =
     | { status: 'idle' | 'pending' | 'processing' | 'failed' }
     | { status: 'ready'; version: string };
 
+export interface InspectionConclusionDraft {
+    revision: string;
+    status: 'pending' | 'processing' | 'ready';
+    source: 'local' | 'ai';
+    reviewed: boolean;
+    canPrepare: boolean;
+    currentConclusion: string;
+    suggestedConclusion: string;
+    highlights: { category: string; priority: string; fact: string; action: string }[];
+}
+
 export type InspectionReportDelivery = {
     status: 'not_requested' | 'pending' | 'sending' | 'failed' | 'sent';
     canRetry: boolean;

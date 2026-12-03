@@ -38,7 +38,7 @@ vi.mock('../utils/offlineDb', () => ({
         item.entityType === 'completion' || (item.entityType === 'status' && item.data.status === 'lista_revision'),
 }))
 
-import syncService from '../services/sync.service'
+import syncService, { pendingReportTextFields } from '../services/sync.service'
 
 const item = (id: string, payload: OfflineSyncItemPayload): OfflineSyncItem => ({
     ...payload,
@@ -79,6 +79,26 @@ beforeEach(() => {
 })
 
 describe('sincronización de inspecciones', () => {
+    it('permite corregir un pie de foto antiguo en cola sin perder el original ni cambiar su identificador', async () => {
+        const originalFile = new File(['original'], 'evidence.jpg');
+        const file = new File(['derivada'], 'small.jpg');
+        queue = [{ ...cover, file, originalFile, data: { type: 'edificio', caption: 'á'.repeat(251) } } as OfflineSyncItem];
+        api.createExecutionPhoto.mockRejectedValueOnce(Object.assign(new Error('Pie de foto excedido'), {
+            isAxiosError: true,
+            response: { status: 422, data: { error: { code: 'REPORT_TEXT_TOO_LONG', details: [{ field: 'caption' }] } } },
+        }));
+        api.createExecutionPhoto.mockResolvedValue({ photo: { id: 'db-photo', hasOriginal: true } });
+        await syncService.syncPendingInspectionChanges(activeAccount);
+        const pending = queue[0];
+        expect(pendingReportTextFields(pending)).toMatchObject([{ field: 'caption', value: 'á'.repeat(251) }]);
+        await syncService.syncPendingInspectionChanges(activeAccount);
+        expect(api.createExecutionPhoto).toHaveBeenCalledOnce();
+        await syncService.correctReportText(activeAccount, pending, { caption: 'Vista del edificio' });
+        await syncService.syncPendingInspectionChanges(activeAccount);
+        expect(api.createExecutionPhoto).toHaveBeenLastCalledWith('inspection',
+            expect.objectContaining({ clientId: 'local-cover', caption: 'Vista del edificio' }), expect.any(File), originalFile);
+        expect(queue).toEqual([]);
+    });
     it('elimina un área creada sin conexión usando solo la revisión confirmada de su creación', async () => {
         const revision = '2026-12-02T00:00:05.000Z';
         queue = [
@@ -226,6 +246,38 @@ describe('sincronización de inspecciones', () => {
         ])
         expect(api.createExecutionPhoto).toHaveBeenCalledOnce()
     })
+
+    it('conserva la confirmación de la foto si se va la red y no manda el siguiente cambio hasta reconectar', async () => {
+        let connected = true;
+        const link = vi.spyOn(navigator, 'onLine', 'get').mockImplementation(() => connected);
+        queue = [cover, completion];
+        api.createExecutionPhoto.mockImplementationOnce(async () => {
+            connected = false;
+            return { photo: { id: 'db-photo' } };
+        });
+        try {
+            await syncService.syncPendingInspectionChanges(activeAccount, 'inspection');
+            expect(queue).toEqual([completion]);
+            expect(api.completeExecution).not.toHaveBeenCalled();
+            connected = true;
+            await syncService.syncPendingInspectionChanges(activeAccount, 'inspection', true, true, true);
+            expect(api.createExecutionPhoto).toHaveBeenCalledOnce();
+            expect(api.completeExecution).toHaveBeenCalledOnce();
+        } finally { link.mockRestore(); }
+    });
+
+    it('reintenta inmediatamente errores temporales al reconectar, sin reenviar un error de validación', async () => {
+        queue = [
+            { ...cover, syncStatus: 'failed', nextRetryAt: Date.now() + 90_000 },
+            { ...item('invalid', { entityType: 'summary', action: 'upsert', data: {} }), syncStatus: 'failed' },
+        ];
+        await syncService.syncPendingInspectionChanges(activeAccount, 'inspection', true, true);
+        expect(api.createExecutionPhoto).not.toHaveBeenCalled();
+        await syncService.syncPendingInspectionChanges(activeAccount, 'inspection', true, true, true);
+        expect(api.createExecutionPhoto).toHaveBeenCalledOnce();
+        expect(api.updateExecutionSummary).not.toHaveBeenCalled();
+        expect(queue.map(entry => entry.id)).toEqual(['invalid']);
+    });
 
     it('conserva cambios antiguos sin base y solo los envía después de comparar con el servidor', async () => {
         queue = [item('old-change', { entityType: 'area', action: 'update', targetId: 'area-server', data: { notes: 'Texto local' } })]

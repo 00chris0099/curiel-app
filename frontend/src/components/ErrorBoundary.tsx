@@ -19,9 +19,12 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     };
 
     static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+        const outdatedModule = /failed to fetch dynamically imported module|error loading dynamically imported module|loading chunk .+ failed|importing a module script failed/i.test(error.message);
         return {
             hasError: true,
-            errorMessage: error.message || 'Ocurrio un error inesperado al renderizar la pantalla.',
+            errorMessage: outdatedModule
+                ? 'No se pudo cargar esta parte de la aplicación. Si hubo una actualización, recarga la pantalla cuando vuelva la conexión.'
+                : error.message || 'Ocurrió un error inesperado al abrir la pantalla.',
         };
     }
 
@@ -30,6 +33,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
     }
 
     handleRetry = () => {
+        if (!navigator.onLine) {
+            this.setState({ errorMessage: 'Todavía no hay conexión. Tus cambios guardados siguen en el teléfono. Reintenta cuando vuelva la señal.' });
+            return;
+        }
         window.location.reload();
     };
 

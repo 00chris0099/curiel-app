@@ -6,6 +6,7 @@ const { assertExecutionWrite } = require('../middlewares/inspectionPermissions')
 const { asyncHandler, AppError } = require('../middlewares/errorHandler');
 const { createAuditLog } = require('../middlewares/auditLog');
 const { assertExecutionRevision } = require('../middlewares/executionRevision');
+const { photoFields, assertReportTextLimits } = require('../utils/reportTextLimits');
 
 const editInspectionPhoto = (req, inspectionId, action) => prisma.media.$transaction(async tx => {
     const locked = await tx.$queryRaw`SELECT id FROM inspections WHERE id = ${inspectionId}::uuid FOR UPDATE`;
@@ -113,10 +114,13 @@ const updatePhoto = asyncHandler(async (req, res) => {
 
     const photo = req.photo;
 
-    const updated = await editInspectionPhoto(req, photo.inspectionId, tx => tx.photo.update({
-        where: { id: req.params.id },
-        data: { caption: description || caption || null }
-    }));
+    const updated = await editInspectionPhoto(req, photo.inspectionId, async tx => {
+        const current = await tx.photo.findFirst({ where: { id: photo.id, inspectionId: photo.inspectionId } });
+        if (!current) throw new AppError('Foto no encontrada', 404, 'PHOTO_NOT_FOUND');
+        const data = { caption: description || caption || null };
+        assertReportTextLimits(photoFields, data, current);
+        return tx.photo.update({ where: { id: photo.id }, data });
+    });
 
     await createAuditLog(req.userId, 'update_photo', 'Photo', photo.id, {
         caption: updated.caption

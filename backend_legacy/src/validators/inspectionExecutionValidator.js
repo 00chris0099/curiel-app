@@ -76,9 +76,9 @@ const photoUpdateFields = Joi.object({
 const photoUpdateSchema = photoUpdateFields.keys({ expected: photoUpdateFields }).min(1);
 
 const expectedSummarySchema = Joi.object({
-    generalConclusion: Joi.string().max(10000).allow('', null),
-    finalRecommendations: Joi.string().max(10000).allow('', null),
-    metricNotes: Joi.string().max(10000).allow('', null),
+    generalConclusion: Joi.string().allow('', null),
+    finalRecommendations: Joi.string().allow('', null),
+    metricNotes: Joi.string().allow('', null),
     reportStatus: Joi.string().valid('borrador', 'listo_para_revision', 'aprobado')
 });
 
@@ -86,7 +86,7 @@ const summaryUpdateSchema = Joi.object({
     expected: expectedSummarySchema,
     generalConclusion: Joi.string().trim().optional().allow('', null),
     finalRecommendations: Joi.string().trim().optional().allow('', null),
-    metricNotes: Joi.string().trim().max(10000).optional().allow('', null),
+    metricNotes: Joi.string().trim().optional().allow('', null),
     reportStatus: Joi.string().valid('borrador', 'listo_para_revision', 'aprobado').optional()
 }).min(1);
 

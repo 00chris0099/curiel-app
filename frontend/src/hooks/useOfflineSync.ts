@@ -20,6 +20,7 @@ export const useOfflineSync = (
     const scope = JSON.stringify([accountId, inspectionId])
     const [lastSyncError, setLastSyncError] = useState<string | null>(null)
     const inFlight = useRef<Promise<void> | null>(null)
+    const reconnected = useRef(true)
     const onSyncedRef = useRef(onSynced)
 
     useEffect(() => {
@@ -36,7 +37,7 @@ export const useOfflineSync = (
         }
     }, [accountId, inspectionId])
 
-    const sync = useCallback((auto: boolean) => {
+    const sync = useCallback((auto: boolean, retryAfterReconnect = false) => {
         if (!accountId || !onlineStatus.effectiveOnline) return Promise.resolve()
         if (inFlight.current) return inFlight.current
 
@@ -44,7 +45,7 @@ export const useOfflineSync = (
         setLastSyncError(null)
         const run = async () => {
             try {
-                const results = await syncService.syncPendingInspectionChanges(accountId, inspectionId, true, auto)
+                const results = await syncService.syncPendingInspectionChanges(accountId, inspectionId, true, auto, retryAfterReconnect)
                 const errors = results.filter((item) => !item.success)
                 if (errors.length) {
                     const message = errors[0].message || 'No se pudieron sincronizar todos los cambios'
@@ -83,26 +84,27 @@ export const useOfflineSync = (
     }, [accountId, inspectionId, refreshPendingCount, scope])
 
     useEffect(() => {
+        if (!onlineStatus.effectiveOnline) reconnected.current = true
         if (!automatic || !accountId || !onlineStatus.effectiveOnline || pendingCount <= 0) return
         let active = true
-        const tick = async (reconnected = false) => {
+        const tick = async () => {
             if (document.visibilityState === 'hidden') return
             const items = await getPendingQueueItems(accountId).catch(() => [])
             if (!active) return
+            const justReconnected = reconnected.current
+            reconnected.current = false
             if (items.some(item => item.syncStatus === 'pending'
-                || (item.nextRetryAt && (reconnected || item.nextRetryAt <= Date.now())))) {
-                await sync(!reconnected)
+                || (item.nextRetryAt && (justReconnected || item.nextRetryAt <= Date.now())))) {
+                await sync(true, justReconnected)
             }
         }
-        const resume = () => { void tick(true) }
+        const resume = () => { void tick() }
         void tick()
         const interval = setInterval(() => { void tick() }, 8000)
-        window.addEventListener('online', resume)
         document.addEventListener('visibilitychange', resume)
         return () => {
             active = false
             clearInterval(interval)
-            window.removeEventListener('online', resume)
             document.removeEventListener('visibilitychange', resume)
         }
     }, [accountId, automatic, onlineStatus.effectiveOnline, pendingCount, sync])

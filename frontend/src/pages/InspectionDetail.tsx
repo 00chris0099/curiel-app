@@ -1,22 +1,26 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { canUseOfflineSnapshot, getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
 import { Loader } from '../components/Loader';
 import { ReportDeliveryStatus } from '../components/inspections/ReportDeliveryStatus';
 import { ReportPreparationStatus } from '../components/inspections/ReportPreparationStatus';
+import { ReportPreview } from '../components/inspections/ReportPreview';
+import { InspectionConclusionReview } from '../components/inspections/InspectionConclusionReview';
 import { ReportReissues } from '../components/inspections/ReportReissues';
 import { useOnlineStatus } from '../hooks/useOnlineStatus';
 import inspectionService from '../services/inspection.service';
 import { isInspectionUnavailable } from '../services/fieldExecution.service';
 import { useAuthStore } from '../store/authStore';
-import type { Inspection, InspectionStatus, UpdateInspectionStatusDto } from '../types';
+import type { DepartmentInspectionMetadata, Inspection, InspectionArea, InspectionStatus, UpdateInspectionStatusDto } from '../types';
 import { inspectionStatusIconMap } from '../utils/iconSystem';
 import { canGenerateInspectionReport } from '../utils/inspectionPermissions';
 import syncService from '../services/sync.service';
 import { getInspectionLocationLabel, getInspectorName, parseDepartmentInspectionNotes, buildDepartmentInspectionNotes } from '../utils/inspectionMetadata';
-import { saveCachedInspectionDetail, getCachedInspectionDetail, forgetExecutionSnapshot } from '../utils/offlineDb';
+import { saveCachedInspectionDetail, getCachedInspectionDetail, forgetExecutionSnapshot, getExecutionWorkspace, mergeExecutionWithQueue, cacheDeclaredAreaUpdate } from '../utils/offlineDb';
+import { calculateWallMeasurement, wallMeasurementMessage } from '../utils/wallMeasurements';
+import { districtOptions } from './createInspection/createInspectionConstants';
 import {
     buildStatusUpdatePayload,
     getAllowedStatusActions,
@@ -24,8 +28,6 @@ import {
     inspectionStatusLabels,
     type StatusActionConfig,
 } from '../utils/inspectionStatus';
-
-const ReportPreview = lazy(() => import('../components/inspections/ReportPreview').then(({ ReportPreview }) => ({ default: ReportPreview })));
 
 type StatusModalState = {
     reasonCode: string;
@@ -62,6 +64,7 @@ const workflowSteps: Array<{ key: InspectionStatus; label: string }> = [
 export const InspectionDetail = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
+    const { hash } = useLocation();
     const { user } = useAuthStore();
     const accountId = user?.id || '';
     const { effectiveOnline } = useOnlineStatus();
@@ -73,27 +76,56 @@ export const InspectionDetail = () => {
     const [isLoading, setIsLoading] = useState(true);
     const [isUpdating, setIsUpdating] = useState(false);
     const [reportView, setReportView] = useState<{ scope: string; reissueVersion?: string }>();
+    const [reportRefresh, setReportRefresh] = useState(0);
     const [statusAction, setStatusAction] = useState<StatusActionConfig | null>(null);
     const [statusModal, setStatusModal] = useState<StatusModalState>(emptyStatusModalState);
     const [isEditingSquareMeters, setIsEditingSquareMeters] = useState(false);
     const [squareMetersInput, setSquareMetersInput] = useState('');
+    const [squareMetersAreas, setSquareMetersAreas] = useState<{ scope: string; areas: InspectionArea[] }>();
 
     const userRole = user?.role || '';
     const isMasterAdmin = Boolean(user?.isMasterAdmin);
-    const canEditSquareMeters = isMasterAdmin || userRole === 'admin' || userRole === 'arquitecto';
+    const canEditSquareMeters = (isMasterAdmin || userRole === 'admin' || userRole === 'arquitecto')
+        && inspection?.status !== 'finalizada' && inspection?.status !== 'cancelada';
+    const declaredPreview = squareMetersAreas?.scope === detailScope
+        ? calculateWallMeasurement(squareMetersInput, squareMetersAreas.areas) : null;
+    const validTotal = calculateWallMeasurement(squareMetersInput, []).total !== null;
+
+    useEffect(() => {
+        if (!isEditingSquareMeters || !id) return;
+        const controller = new AbortController();
+        const present = (areas: InspectionArea[]) => {
+            if (!controller.signal.aborted) setSquareMetersAreas({ scope: detailScope, areas });
+        };
+        void (async () => {
+            const workspace = await getExecutionWorkspace(accountId, id).catch(() => undefined);
+            if (workspace?.snapshot) present(mergeExecutionWithQueue(workspace.snapshot.data, workspace.queue).areas);
+            if (!effectiveOnline || controller.signal.aborted) return;
+            const remote = await inspectionService.getExecution(id, controller.signal);
+            present(mergeExecutionWithQueue(remote, workspace?.queue ?? []).areas);
+        })().catch(() => undefined);
+        return () => controller.abort();
+    }, [accountId, detailScope, effectiveOnline, id, isEditingSquareMeters]);
+
+    const loadedId = inspection?.id;
+    useEffect(() => {
+        if (!loadedId || isLoading || hash !== '#area-declarada') return;
+        const frame = requestAnimationFrame(() => document.getElementById('area-declarada')?.scrollIntoView({ block: 'center' }));
+        return () => cancelAnimationFrame(frame);
+    }, [hash, isLoading, loadedId]);
 
     const handleSaveSquareMeters = async () => {
-        if (!inspection || !id) return;
+        if (!inspection || !id || !validTotal || !canEditSquareMeters || !effectiveOnline) return;
         try {
             setIsUpdating(true);
             const { metadata, plainNotes } = parseDepartmentInspectionNotes(inspection.notes);
-            const updatedMetadata = {
+            const updatedMetadata: DepartmentInspectionMetadata = {
                 ...(metadata || {
                     schema: 'department-inspection-v1',
-                    serviceType: inspection.inspectionType || 'General',
+                    serviceType: 'General',
                     scheduledTime: '09:00',
                     contactChannel: 'WhatsApp',
-                    district: inspection.state || 'Lima',
+                    district: districtOptions.find(district => district === inspection.state) ?? 'Otro',
                     exactAddress: inspection.address,
                     propertyType: 'Departamento',
                     apartmentNumber: '---',
@@ -102,13 +134,15 @@ export const InspectionDetail = () => {
                     priority: 'Normal',
                     technicalReport: 'Sí',
                 }),
-                squareMeters: squareMetersInput.trim() ? Number(squareMetersInput) : undefined,
+                squareMeters: calculateWallMeasurement(squareMetersInput, []).total!,
             };
-            const newNotes = buildDepartmentInspectionNotes(updatedMetadata as any);
+            const newNotes = buildDepartmentInspectionNotes(updatedMetadata);
             const fullNotes = plainNotes ? `${newNotes}\n\n${plainNotes}` : newNotes;
 
-            await inspectionService.updateInspection(id, { notes: fullNotes });
-            toast.success('Área (m²) actualizada exitosamente');
+            const updated = { ...inspection, ...await inspectionService.updateInspection(id, { notes: fullNotes }) };
+            setInspection(updated);
+            await cacheDeclaredAreaUpdate(accountId, updated).catch(() => toast.error('El área se guardó en el servidor, pero no se pudo actualizar la copia sin conexión.'));
+            toast.success('Área declarada actualizada');
             setIsEditingSquareMeters(false);
             await loadInspection();
         } catch (err: unknown) {
@@ -307,8 +341,12 @@ export const InspectionDetail = () => {
                 </div>
             </div>
 
-            {id && inspection.status === 'lista_revision' && canDownloadReport &&
-                <ReportPreparationStatus key={detailScope} inspectionId={id} online={effectiveOnline} />}
+            {id && inspection.status === 'lista_revision' && canDownloadReport && <>
+                <ReportPreparationStatus key={`${detailScope}:${reportRefresh}`} inspectionId={id} online={effectiveOnline} />
+                <InspectionConclusionReview key={`conclusion:${detailScope}`} inspectionId={id} online={effectiveOnline}
+                    canReview={isMasterAdmin || userRole === 'admin' || userRole === 'arquitecto'}
+                    onSaved={() => { setReportView(undefined); setReportRefresh(value => value + 1); }} />
+            </>}
 
             {id && canReissueReport && <>
                 <ReportDeliveryStatus key={`delivery:${detailScope}`} inspectionId={id} online={effectiveOnline} />
@@ -421,7 +459,7 @@ export const InspectionDetail = () => {
                                 </p>
                             </div>
 
-                            <div>
+                            <div id="area-declarada">
                                 <div className="flex items-center justify-between">
                                     <p className="text-xs font-medium text-gray-400 dark:text-gray-500">Área del Inmueble (m²)</p>
                                     {canEditSquareMeters && !isEditingSquareMeters && (
@@ -443,7 +481,8 @@ export const InspectionDetail = () => {
                                         <input
                                             type="number"
                                             step="0.01"
-                                            min="0"
+                                            min="0.01"
+                                            aria-label="Área declarada en metros cuadrados"
                                             value={squareMetersInput}
                                             onChange={(e) => setSquareMetersInput(e.target.value)}
                                             className="input py-1 px-2 text-xs w-28"
@@ -452,7 +491,7 @@ export const InspectionDetail = () => {
                                         <button
                                             type="button"
                                             onClick={handleSaveSquareMeters}
-                                            disabled={isUpdating}
+                                            disabled={isUpdating || !validTotal || !effectiveOnline}
                                             className="rounded bg-blue-600 px-2 py-1 text-xs font-bold text-white hover:bg-blue-700 disabled:opacity-50"
                                         >
                                             Guardar
@@ -471,6 +510,13 @@ export const InspectionDetail = () => {
                                             const { metadata } = parseDepartmentInspectionNotes(inspection.notes);
                                             return metadata?.squareMeters ? `${metadata.squareMeters} m²` : 'No registrado';
                                         })()}
+                                    </p>
+                                )}
+                                {isEditingSquareMeters && (
+                                    <p role="status" className="mt-1 text-xs text-slate-600 dark:text-slate-300">
+                                        {!effectiveOnline ? 'Conéctate para guardar el área declarada. Las medidas de ambientes sí se pueden guardar sin conexión.'
+                                            : declaredPreview ? wallMeasurementMessage(declaredPreview)
+                                                : !validTotal ? 'Ingresa un área mayor que cero.' : 'El cálculo se actualizará al guardar.'}
                                     </p>
                                 )}
                             </div>
@@ -654,15 +700,9 @@ export const InspectionDetail = () => {
             )}
 
             {canDownloadReport && reportView?.scope === detailScope && (!reportView.reissueVersion || canReissueReport) && (
-                <Suspense fallback={<p role="status" className="fixed bottom-4 right-4 z-50 rounded-lg bg-white px-4 py-3 text-sm shadow dark:bg-gray-900">Abriendo informe…</p>}>
-                    <ReportPreview
-                        inspectionId={id || ''}
-                        projectName={inspection.projectName}
-                        reissueVersion={reportView.reissueVersion}
-                        isOpen
-                        onClose={() => setReportView(undefined)}
-                    />
-                </Suspense>
+                // El visor viaja con el detalle. Una pestaña abierta no pide un módulo de otra versión al abrirlo.
+                <ReportPreview inspectionId={id || ''} projectName={inspection.projectName}
+                    reissueVersion={reportView.reissueVersion} isOpen onClose={() => setReportView(undefined)} />
             )}
         </div>
     );

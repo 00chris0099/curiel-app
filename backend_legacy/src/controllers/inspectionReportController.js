@@ -1,7 +1,9 @@
 const fs = require('fs/promises');
+const Joi = require('joi');
 const inspectionReportService = require('../services/inspectionReportService');
 const reportJobQueue = require('../services/reportJobQueue');
 const { getReportPreparation, retryReportPreparation } = require('../services/reportPreparation');
+const { getConclusionDraft, prepareConclusionDraft, saveReviewedConclusion } = require('../services/inspectionConclusionService');
 const { listReissues, createReissue, loadReissue } = require('../services/reportReissueService');
 const { asyncHandler, AppError } = require('../middlewares/errorHandler');
 const { createAuditLog } = require('../middlewares/auditLog');
@@ -9,6 +11,7 @@ const { buildInspectionReportHtml } = require('../pdf/inspectionReportTemplate')
 const { downloadAndSaveToDrive } = require('../services/googleDocsService');
 const { getTokens } = require('../services/googleTokenStore');
 const { startAuthorization } = require('../services/googleOAuthService');
+const logger = require('../utils/logger');
 
 const versionPattern = /^[\da-f]{64}$/;
 const reportTypes = {
@@ -109,6 +112,28 @@ const retryPreparation = asyncHandler(async (req, res) => {
     return res.status(data.status === 'ready' ? 200 : 202).json({ success: true, data });
 });
 
+const readConclusion = asyncHandler(async (req, res) => {
+    res.set('Cache-Control', 'private, no-store').json({ success: true, data: await getConclusionDraft(req.inspection, req) });
+});
+
+const prepareConclusion = asyncHandler(async (req, res) => {
+    const data = await prepareConclusionDraft(req.inspection.id, req);
+    res.set('Cache-Control', 'private, no-store').status(data.status === 'ready' ? 200 : 202).json({ success: true, data });
+});
+
+const conclusionReviewSchema = Joi.object({
+    revision: Joi.string().pattern(versionPattern).required(),
+    generalConclusion: Joi.string().max(30000).required(),
+}).required();
+
+const saveConclusion = asyncHandler(async (req, res) => {
+    const { error, value } = conclusionReviewSchema.validate(req.body);
+    if (error) throw new AppError('Envía el texto de la conclusión y la versión revisada.', 422, 'VALIDATION_ERROR');
+    const data = await saveReviewedConclusion(req.inspection.id, req, value);
+    await createAuditLog(req.userId, 'review_inspection_conclusion', 'Inspection', req.inspection.id);
+    res.set('Cache-Control', 'private, no-store').json({ success: true, data });
+});
+
 const getReportDelivery = asyncHandler(async (req, res) => {
     const data = await require('../services/finalReportDelivery').getDeliveryStatus(req.params.id);
     res.set('Cache-Control', 'private, no-store').json({ success: true, data });
@@ -126,11 +151,11 @@ const getReportReissues = asyncHandler(async (req, res) => {
 });
 
 function warmPdf(snapshot) {
-    try {
-        inspectionReportService.queueExport(snapshot, 'pdf');
-    } catch (error) {
-        if (error.code !== 'REPORT_QUEUE_FULL') throw error;
-    }
+    void inspectionReportService.findExport(snapshot, 'pdf').then(available => {
+        if (!available) inspectionReportService.queueExport(snapshot, 'pdf');
+    }).catch(error => {
+        if (error.code !== 'REPORT_QUEUE_FULL') logger.warn('No se pudo adelantar la preparación del PDF', { code: error.code });
+    });
 }
 
 const createReportReissue = asyncHandler(async (req, res) => {
@@ -180,6 +205,9 @@ module.exports = {
     getReportJobStatus,
     getPreparation,
     retryPreparation,
+    readConclusion,
+    prepareConclusion,
+    saveConclusion,
     getReportDelivery,
     retryReportDelivery,
     getReportReissues,

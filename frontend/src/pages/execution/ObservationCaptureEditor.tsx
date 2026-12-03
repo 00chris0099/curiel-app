@@ -1,10 +1,13 @@
-import { useRef, useState, type ChangeEvent, type FormEvent, type MouseEvent } from 'react';
+import { useState, type FormEvent, type MouseEvent } from 'react';
 import { ArrowLeft, Camera, Images, PencilLine, RotateCw, Star, type LucideIcon } from 'lucide-react';
-import { InspectionCamera } from '../../components/InspectionCamera';
 import { useCapturePreview } from '../../hooks/useCapturePreview';
+import { ReportTextFeedback } from '../../components/ReportTextFeedback';
+import { useInspectionPhotoPicker } from '../../hooks/useInspectionPhotoPicker';
 import type { CapturePriority, ObservationCaptureDraft } from '../../services/observationCapture.service';
-import { photoGalleryAccept, unrotatePhotoPoint } from '../../utils/inspectionPhotoInput';
+import { unrotatePhotoPoint } from '../../utils/inspectionPhotoInput';
 import { downloadPhotoCopy } from '../../utils/unsavedPhotos';
+import { reportTextState } from '../../utils/reportTextLimits';
+import { guardReportTextEdit } from '../../utils/guardReportTextEdit';
 import { ObservationDescriptionCatalog } from './ObservationDescriptionCatalog';
 
 const priorities: { value: CapturePriority; title: string; hint: string; dot: string }[] = [
@@ -16,6 +19,7 @@ const priorities: { value: CapturePriority; title: string; hint: string; dot: st
 
 type Props = {
     accountId: string;
+    inspectionId?: string;
     areaName: string;
     draft: ObservationCaptureDraft;
     storedPreview?: string;
@@ -44,31 +48,33 @@ function PhotoTool({ name, icon: Icon, onClick, disabled, active }: {
     );
 }
 
-export function ObservationCaptureEditor({ accountId, areaName, draft, storedPreview, saving, draftStatus, online, pendingCount, syncing,
+export function ObservationCaptureEditor({ accountId, inspectionId, areaName, draft, storedPreview, saving, draftStatus, online, pendingCount, syncing,
     onSync, onChange, onSave, onClose }: Props) {
-    const camera = useRef<HTMLInputElement>(null);
-    const gallery = useRef<HTMLInputElement>(null);
     const [marking, setMarking] = useState(false);
     const [showSuggestions, setShowSuggestions] = useState(false);
-    const [cameraOpen, setCameraOpen] = useState(false);
     const { url: thumbnail, loading } = useCapturePreview(draft.file, !draftStatus || draftStatus === 'saved');
     const preview = draft.file ? thumbnail : storedPreview;
     const turns = draft.turns ?? 0;
     const marks = draft.marks ?? [];
     const priority = draft.priority ?? 'informativa';
-    const canSave = priority === 'informativa' ? Boolean(draft.file || draft.informativePhoto) : Boolean(draft.observation || draft.description.trim().length >= 2);
+    const informative = priority === 'informativa' || Boolean(draft.informativePhoto);
+    const descriptionKind = informative ? 'photoCaption' : 'observationDescription';
+    const savedDescription = informative ? draft.informativePhoto?.caption : draft.observation?.description;
+    const descriptionInvalid = reportTextState(descriptionKind, draft.description, savedDescription).invalid;
+    const recommendation = draft.recommendation ?? draft.observation?.recommendation ?? '';
+    const recommendationInvalid = !informative && reportTextState('observationRecommendation', recommendation, draft.observation?.recommendation).invalid;
+    const hasRequiredContent = informative ? Boolean(draft.file || draft.informativePhoto) : Boolean(draft.observation || draft.description.trim().length >= 2);
+    const canSave = hasRequiredContent && !descriptionInvalid && !recommendationInvalid;
 
-    const accept = (file: File) => {
-        if (saving || (draft.file && draft.file !== file && !window.confirm('¿Reemplazar la captura sin guardar? La descripción se conserva.'))) return Promise.resolve(false);
-        setMarking(false);
-        return onChange(value => value.file === file ? value : { ...value, file, turns: 0, marks: [] });
-    };
-
-    const pick = (event: ChangeEvent<HTMLInputElement>) => {
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        if (file) void accept(file);
-    };
+    const picker = useInspectionPhotoPicker({
+        scope: JSON.stringify([accountId, inspectionId, 'observacion', draft.mutationId ?? draft.areaId]),
+        canPick: !saving && !draft.informativePhoto && draftStatus !== 'saving' && draftStatus !== 'error',
+        replacePrompt: draft.file ? '¿Reemplazar la captura sin guardar? La descripción se conserva.' : undefined,
+        onPhoto: (file) => {
+            setMarking(false);
+            return onChange(value => ({ ...value, file, turns: 0, marks: [] }));
+        },
+    });
 
     const addMark = (event: MouseEvent<HTMLButtonElement>) => {
         if (!marking || !draft.file) return;
@@ -82,9 +88,12 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
     };
 
     return (
-        <form onSubmit={onSave} className="relative space-y-3 rounded-2xl border border-slate-200 bg-[#f1f6fd] dark:border-slate-700 dark:bg-slate-950">
+        <form onSubmit={event => {
+            event.preventDefault();
+            if (!picker.receiving && !saving && canSave) onSave(event);
+        }} className="relative space-y-3 rounded-2xl border border-slate-200 bg-[#f1f6fd] dark:border-slate-700 dark:bg-slate-950">
             <header className="flex flex-wrap items-center justify-between gap-2 rounded-t-2xl bg-[#0654cc] px-3 py-2.5 text-white">
-                <button type="button" onClick={onClose} disabled={saving} aria-label="Volver al área"
+                <button type="button" onClick={onClose} disabled={saving || picker.receiving} aria-label="Volver al área"
                     className="inline-flex min-h-10 items-center gap-2 rounded-lg px-2 text-left hover:bg-blue-700 focus-visible:ring-2 focus-visible:ring-white">
                     <ArrowLeft aria-hidden="true" className="size-5 shrink-0" />
                         <span><span className="block font-semibold">{draft.informativePhoto ? 'Editar foto informativa' : draft.observation ? 'Editar observación' : 'Nueva observación'}</span>
@@ -97,17 +106,14 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                 </button>
             </header>
             <p role="status" className="min-h-4 px-3 text-xs text-slate-600 dark:text-slate-300">
-                {draftStatus === 'saving' ? 'Guardando borrador en este teléfono…'
+                {picker.receiving ? 'Guardando foto en este teléfono…' : draftStatus === 'saving' ? 'Guardando borrador en este teléfono…'
                     : draftStatus === 'saved' ? 'Borrador guardado en este teléfono.' : ''}
             </p>
-            <fieldset disabled={saving} className="min-w-0 space-y-3 px-2.5 sm:px-4">
+            {picker.notice && <p role="status" className="px-3 text-xs text-amber-800 dark:text-amber-200">{picker.notice}</p>}
+            <fieldset disabled={saving || picker.receiving} className="min-w-0 space-y-3 px-2.5 sm:px-4">
                 <legend className="sr-only">Foto, prioridad y descripción</legend>
-                <input ref={camera} type="file" accept="image/*" capture="environment" className="hidden" onChange={pick} />
-                <input ref={gallery} type="file" accept={photoGalleryAccept} className="hidden" onChange={pick} />
-                {cameraOpen && <InspectionCamera onPhoto={accept} onClose={() => setCameraOpen(false)} onFallback={() => {
-                    setCameraOpen(false);
-                    camera.current?.click();
-                }} />}
+                <input {...picker.cameraInput} className="hidden" />
+                <input {...picker.galleryInput} className="hidden" />
                 <div className="grid grid-cols-[minmax(0,1fr)_4.55rem] items-start gap-2 sm:grid-cols-[minmax(0,1fr)_6rem] sm:gap-3">
                     <div className="relative grid min-h-64 max-h-[25rem] aspect-[4/5] place-items-center overflow-hidden rounded-xl bg-slate-900 text-white sm:aspect-[4/3]">
                         {preview ? (
@@ -134,8 +140,8 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                             }}>×</button>}
                     </div>
                     <div className="space-y-1.5" aria-label="Herramientas de foto">
-                        <PhotoTool name="Cámara" icon={Camera} onClick={() => setCameraOpen(true)} disabled={cameraOpen || Boolean(draft.informativePhoto)} />
-                        <PhotoTool name="Galería" icon={Images} onClick={() => gallery.current?.click()} disabled={cameraOpen || Boolean(draft.informativePhoto)} />
+                        <PhotoTool name="Cámara" icon={Camera} onClick={picker.openCamera} disabled={picker.disabled} />
+                        <PhotoTool name="Galería" icon={Images} onClick={picker.openGallery} disabled={picker.disabled} />
                         <PhotoTool name="Marcar" icon={PencilLine} onClick={() => setMarking(value => !value)} disabled={!draft.file || !thumbnail} active={marking} />
                         <PhotoTool name="Girar" icon={RotateCw} onClick={() => onChange(value => ({ ...value, turns: ((value.turns ?? 0) + 1) % 4 }))} disabled={!draft.file} />
                         <PhotoTool name="Principal" icon={Star} onClick={() => onChange(value => ({ ...value, isMain: !value.isMain }))} disabled={!draft.file && !draft.informativePhoto} active={Boolean(draft.isMain)} />
@@ -177,18 +183,43 @@ export function ObservationCaptureEditor({ accountId, areaName, draft, storedPre
                     </div>
                     {showSuggestions && <ObservationDescriptionCatalog accountId={accountId}
                         onClose={() => setShowSuggestions(false)} onInsert={suggestion => {
-                            onChange(value => ({ ...value, description: value.description.trim() ? `${value.description.trimEnd()}\n${suggestion}` : suggestion }));
+                            const description = draft.description.trim() ? `${draft.description.trimEnd()}\n${suggestion}` : suggestion;
+                            if (guardReportTextEdit(descriptionKind, draft.description, description)) onChange(value => ({ ...value, description }));
                         }} />}
                     <textarea id="observation-capture-description" rows={4} value={draft.description}
-                        onChange={event => { const description = event.target.value; onChange(value => ({ ...value, description })); }}
+                        aria-describedby="observation-capture-description-count" aria-invalid={descriptionInvalid || undefined}
+                        onChange={event => {
+                            const description = event.target.value;
+                            if (guardReportTextEdit(descriptionKind, draft.description, description)) onChange(value => ({ ...value, description }));
+                        }}
                         placeholder="¿Qué encontraste y dónde?" className="block w-full resize-y bg-transparent px-3 py-2 text-base focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-600" />
+                    <div className="px-3 pb-2">
+                        <ReportTextFeedback id="observation-capture-description-count" kind={descriptionKind} value={draft.description} saved={savedDescription} />
+                    </div>
                 </div>
+                {!informative && (
+                    <details className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" open={recommendationInvalid || undefined}>
+                        <summary className="cursor-pointer text-sm font-semibold">
+                            Recomendación (opcional){recommendationInvalid ? ' · Requiere ajuste' : ''}
+                        </summary>
+                        <label htmlFor="observation-capture-recommendation" className="sr-only">Recomendación del hallazgo</label>
+                        <textarea id="observation-capture-recommendation" rows={3} value={recommendation}
+                            aria-describedby="observation-capture-recommendation-count" aria-invalid={recommendationInvalid || undefined}
+                            onChange={event => {
+                                const value = event.target.value;
+                                if (guardReportTextEdit('observationRecommendation', recommendation, value)) onChange(previous => ({ ...previous, recommendation: value }));
+                            }}
+                            className="input mt-2 w-full" />
+                        <ReportTextFeedback id="observation-capture-recommendation-count" kind="observationRecommendation" value={recommendation} saved={draft.observation?.recommendation} />
+                    </details>
+                )}
             </fieldset>
             <footer className="sticky bottom-0 z-10 rounded-b-2xl border-t border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900 sm:px-4">
                 {!canSave && <p className="mb-1.5 text-center text-xs text-slate-600 dark:text-slate-300">
-                    {priority === 'informativa' ? 'Adjunta una foto para grabar la evidencia informativa.' : 'Escribe una descripción para grabar el hallazgo.'}
+                    {descriptionInvalid || recommendationInvalid ? 'Ajusta el texto marcado para grabar. Tu borrador se conserva.'
+                        : informative ? 'Adjunta una foto para grabar la evidencia informativa.' : 'Escribe una descripción para grabar el hallazgo.'}
                 </p>}
-                <button type="submit" disabled={cameraOpen || saving || !canSave}
+                <button type="submit" disabled={picker.receiving || saving || !canSave}
                     className="min-h-12 w-full rounded-xl bg-[#0960da] px-3 py-2 text-base font-bold text-white hover:bg-blue-800 focus-visible:ring-2 focus-visible:ring-blue-600 focus-visible:ring-offset-2 disabled:opacity-55">
                     {saving ? 'Guardando en este equipo…' : 'Grabar'}
                 </button>

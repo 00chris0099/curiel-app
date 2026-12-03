@@ -40,7 +40,6 @@ jest.mock('googleapis', () => {
     return { google: { auth: { OAuth2: jest.fn(() => ({ generateAuthUrl, getToken })) } } };
 });
 
-const { google } = require('googleapis');
 const reportService = require('../services/inspectionReportService');
 const { DRIVE_FILE_SCOPE, cancelAuthorizations } = require('../services/googleOAuthService');
 const app = express();
@@ -95,6 +94,7 @@ beforeEach(() => {
         inspection: prisma.inspecciones.inspection,
         photo: prisma.media.photo,
     }));
+    const { google } = require('googleapis');
     googleClient = new google.auth.OAuth2();
     googleClient.getToken.mockReset();
     googleClient.getToken.mockResolvedValue({
@@ -166,6 +166,27 @@ test('la vista previa responde antes del PDF y las descargas se vinculan a su ve
     await request(app).get(`${inspectionPath}/report/docx?version=${'b'.repeat(64)}`).set('Authorization', auth).expect(409);
     await request(app).get(`${inspectionPath}/report?version=invalid`).set('Authorization', auth).expect(400);
     await request(app).post(`${inspectionPath}/report/open-in-docs`).set('Authorization', auth).expect(410);
+});
+
+test('una solicitud ajena no lee, prepara ni descarga el informe de otro inspector', async () => {
+    inspection.status = 'lista_revision';
+    const auth = bearer(actors.other);
+    for (const suffix of ['/preview', '', '/docx', '/status', '/preparation', '/conclusion']) {
+        await request(app).get(`${inspectionPath}/report${suffix}`).set('Authorization', auth).expect(403);
+    }
+    await request(app).post(`${inspectionPath}/report/preparation/retry`).set('Authorization', auth).expect(403);
+    expect(reportService.loadSnapshot).not.toHaveBeenCalled();
+    expect(reportService.queueExport).not.toHaveBeenCalled();
+});
+
+test('la vista previa es privada y no ocupa la cola si existe el PDF de esa versión', async () => {
+    inspection.status = 'lista_revision';
+    reportService.findExport.mockResolvedValue({ path: 'local.pdf', filename: 'informe.pdf' });
+    await request(app).get(`${inspectionPath}/report/preview`).set('Authorization', bearer(actors.assigned))
+        .expect('Cache-Control', 'private, no-store').expect('Content-Security-Policy', /sandbox/)
+        .expect('Referrer-Policy', 'no-referrer').expect('X-Report-Version', version).expect(200);
+    expect(reportService.findExport).toHaveBeenCalledWith(expect.objectContaining({ version }), 'pdf');
+    expect(reportService.queueExport).not.toHaveBeenCalled();
 });
 
 test('las claves API se muestran completas al crear y se enmascaran en las demás respuestas', async () => {

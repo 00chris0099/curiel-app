@@ -1,4 +1,6 @@
 import { useRef, useEffect } from 'react';
+import type { ReportTextKind } from '../utils/reportTextLimits';
+import { guardReportTextEdit } from '../utils/guardReportTextEdit';
 
 type AutoResizeTextareaProps = {
     value: string;
@@ -10,6 +12,9 @@ type AutoResizeTextareaProps = {
     maxHeightClass?: string;
     id?: string;
     name?: string;
+    'aria-describedby'?: string;
+    'aria-invalid'?: boolean;
+    reportTextKind?: ReportTextKind;
 };
 
 /**
@@ -32,6 +37,9 @@ export const AutoResizeTextarea = ({
     maxHeightClass = '!max-h-[80vh]',
     id,
     name,
+    'aria-describedby': describedBy,
+    'aria-invalid': invalid,
+    reportTextKind,
 }: AutoResizeTextareaProps) => {
     const ref = useRef<HTMLTextAreaElement>(null);
 
@@ -50,9 +58,12 @@ export const AutoResizeTextarea = ({
             ref={ref}
             id={id}
             name={name}
+            aria-describedby={describedBy}
+            aria-invalid={invalid || undefined}
             className={`input w-full resize-none overflow-y-auto text-base leading-relaxed ${minHeightClass} ${maxHeightClass} ${className}`}
             value={value}
             onChange={(e) => {
+                if (reportTextKind && !guardReportTextEdit(reportTextKind, value, e.target.value)) return;
                 onChange(e.target.value);
                 // Si el consumidor no re-renderiza de inmediato, ajusta igual
                 requestAnimationFrame(resize);

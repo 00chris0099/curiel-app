@@ -11,7 +11,7 @@ const emailLink = api + '/api/v1/public/final-report?token=token.del.correo';
 const pdfBytes = Buffer.from('%PDF-1.7\nPDF ficticio');
 const wordBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 1]);
 const html = '<body data-report-brand="depainspect"><span aria-label="DEPAINSPECT"></span>'
-    + '<section class="page gallery">' + '<figure class="ob"></figure>'.repeat(6) + '</section>'
+    + '<section class="page gallery">' + Array.from({ length: 6 }, (_, i) => `<figure class="ob" id="hallazgo-${i + 1}"></figure>`).join('') + '</section>'
     + '<section class="page gallery"><figure class="ob"></figure></section></body>';
 const reportHeaders = {
     'cache-control': 'private, no-store', 'x-report-version': version,

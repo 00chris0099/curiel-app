@@ -7,6 +7,7 @@ const { AppError } = require('../middlewares/errorHandler');
 const { buildInspectionReportHtml, buildReportModel, usesLegacyLayout, usesCorporateArchive, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, isDepaInspectLayout, escapeHtml } = require('../pdf/inspectionReportTemplate');
 const { corporatePrintOptions } = require('../pdf/historical/inspectionReportLayoutA4');
 const { loadReportMedia } = require('../pdf/reportMedia');
+const { buildConclusionEvidence, conclusionHighlights } = require('../pdf/inspectionConclusionDraft');
 const adminSignatureService = require('./adminSignatureService');
 const reportJobQueue = require('./reportJobQueue');
 const reportFileCache = require('./reportFileCache');
@@ -158,7 +159,7 @@ class InspectionReportService {
             inspection.inspectorId ? db.user.findUnique({
                 where: { id: inspection.inspectorId },
                 select: { fullName: true, roles: { select: { role: { select: { name: true } } } } }
-            }) : null
+            }) : null,
         ]);
 
         const metadata = this._parseInspectionMetadata(inspection.notes);
@@ -174,6 +175,11 @@ class InspectionReportService {
             });
 
         const inspectorSignature = signatures.find(s => s.signatureType === 'inspector');
+        const evidence = ['lista_revision', 'finalizada'].includes(inspection.status) ? buildConclusionEvidence(sortedObservations) : null;
+        const reviewed = evidence ? await db.inspectionConclusionDraft.findUnique({
+            where: { inspectionId_sourceVersion: { inspectionId, sourceVersion: evidence.sourceVersion } },
+        }) : null;
+        const highlights = reviewed?.approvedAt ? conclusionHighlights(evidence, reviewed.selection) : [];
         const roleNames = inspector?.roles.map(({ role }) => role.name) || [];
         const report = {
             inspection: {
@@ -195,8 +201,11 @@ class InspectionReportService {
                 generalConclusion: summary.generalConclusion,
                 metricNotes: summary.metricNotes,
                 finalRecommendations: summary.finalRecommendations,
+                totalAreaM2: summary.totalAreaM2 == null ? null : Number(summary.totalAreaM2),
             } : null,
             recommendations: this._buildRecommendationGroups(sortedObservations, summary),
+            conclusionPolicy: 'observed-v1',
+            ...(highlights.length ? { conclusionHighlights: highlights } : {}),
             inspectorSignature: inspectorSignature ? { signatureUrl: inspectorSignature.signatureUrl } : null,
             adminSignature,
             companyTagline: config.pdf.companyTagline,

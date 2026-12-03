@@ -124,6 +124,12 @@ module.exports = {
     companyTagline: process.env.COMPANY_TAGLINE || 'Tu hogar, nuestro compromiso'
   },
 
+  // Conclusiones del informe
+  conclusions: {
+    openRouterEnabled: parseBoolean(process.env.OPENROUTER_CONCLUSIONS_ENABLED),
+    openRouterKey: process.env.OPENROUTER_API_KEY?.trim() || null,
+  },
+
   // Redis Cache
   redis: {
     url: process.env.REDIS_URL || null

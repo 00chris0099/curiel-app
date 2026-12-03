@@ -1,10 +1,12 @@
-import { memo, useRef, useState, type ChangeEvent } from 'react';
+import { memo, useRef, useState } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
-import { InspectionCamera } from '../../components/InspectionCamera';
+import { ReportTextFeedback } from '../../components/ReportTextFeedback';
 import type { InspectionExecutionData } from '../../types';
 import type { OfflineSyncItem } from '../../utils/offlineDb';
 import { useFieldDraft } from '../../hooks/useFieldDraft';
-import { photoGalleryAccept } from '../../utils/inspectionPhotoInput';
+import { useInspectionPhotoPicker } from '../../hooks/useInspectionPhotoPicker';
+import { reportTextState } from '../../utils/reportTextLimits';
+import { guardReportTextEdit } from '../../utils/guardReportTextEdit';
 
 type ModuleEdificioProps = {
     accountId: string;
@@ -28,12 +30,10 @@ export const ModuleEdificio = memo(({
 }: ModuleEdificioProps) => {
     const draft = useFieldDraft<{ caption: string; file?: File }>(accountId, inspectionId, 'inspection', 'caption-edificio');
     const caption = draft.value?.caption ?? '';
+    const captionInvalid = reportTextState('photoCaption', caption).invalid;
     const [isAttaching, setIsAttaching] = useState(false);
-    const [cameraOpen, setCameraOpen] = useState(false);
     const attaching = useRef(false);
     const [deletingId, setDeletingId] = useState<string | null>(null);
-    const galleryInputRef = useRef<HTMLInputElement>(null);
-    const cameraInputRef = useRef<HTMLInputElement>(null);
 
     const edificioPhotos = photos.filter((p) => p.type === 'edificio');
     const mainPhoto = edificioPhotos[0] || null;
@@ -45,6 +45,7 @@ export const ModuleEdificio = memo(({
         try {
             const current = persistFirst ? selected : draft.value;
             if (persistFirst && !await draft.setValue(selected)) return false;
+            if (reportTextState('photoCaption', selected.caption).invalid) return Boolean(current);
             if (await onUploadPhoto('edificio', selected.caption, selected.file) && current) await draft.clearIfCurrent(current);
             return Boolean(current);
         } finally {
@@ -53,11 +54,13 @@ export const ModuleEdificio = memo(({
         }
     };
 
-    const handleFileSelected = (e: ChangeEvent<HTMLInputElement>) => {
-        const file = e.target.files?.[0];
-        e.target.value = '';
-        if (file && draft.ready && canEdit && !draft.value?.file) void attach({ caption, file }, true);
-    };
+    const isUploading = isAttaching || busyAction === 'photo-edificio';
+    const picker = useInspectionPhotoPicker({
+        scope: JSON.stringify([accountId, inspectionId, 'edificio']),
+        canPick: canEdit && draft.ready && !isUploading && !draft.value?.file
+            && draft.status !== 'saving' && draft.status !== 'error',
+        onPhoto: file => attach({ caption, file }, true),
+    });
 
     const handleDelete = async (photoId: string) => {
         setDeletingId(photoId);
@@ -67,8 +70,6 @@ export const ModuleEdificio = memo(({
             setDeletingId(null);
         }
     };
-
-    const isUploading = isAttaching || busyAction === 'photo-edificio';
 
     return (
         <div className="space-y-4">
@@ -110,11 +111,15 @@ export const ModuleEdificio = memo(({
 
             {canEdit && (
                 <div className="space-y-3">
-                    {draft.status === 'error' && <p role="alert" className="text-sm text-red-700 dark:text-red-300">No se pudo guardar en este teléfono. Revisa el espacio antes de salir.</p>}
+                    {draft.status === 'error' && <div role="alert" className="space-y-2 text-sm text-red-700 dark:text-red-300">
+                        <p>No se pudo guardar en este teléfono. Revisa el espacio antes de salir.</p>
+                        <button type="button" className="btn btn-secondary min-h-11" onClick={() => void draft.retry()}>Reintentar guardar borrador</button>
+                    </div>}
+                    {picker.notice && <p role="status" className="text-sm text-amber-800 dark:text-amber-200">{picker.notice}</p>}
                     {draft.value?.file && !isAttaching && (
                         <div className="flex flex-wrap items-center gap-2 text-sm">
                             <span>Foto sin adjuntar: {draft.value.file.name}</span>
-                            <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
+                            <button type="button" className="btn btn-secondary min-h-11" disabled={captionInvalid || draft.status !== 'saved'} onClick={() => {
                                 if (draft.value?.file) void attach({ caption, file: draft.value.file });
                             }}>Guardar foto</button>
                             <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
@@ -122,43 +127,35 @@ export const ModuleEdificio = memo(({
                             }}>Descartar borrador de foto</button>
                         </div>
                     )}
-                    <input
-                        type="text"
-                        className="input w-full"
+                    <textarea
+                        rows={2}
+                        className="input w-full !min-h-16"
                         placeholder="Descripción u observaciones del edificio..."
                         value={caption}
-                        disabled={!draft.ready || Boolean(draft.value?.file) || isAttaching}
-                        onChange={(e) => { void draft.setValue({ caption: e.target.value }); }}
+                        aria-label="Pie de foto del edificio"
+                        aria-describedby="caption-edificio-count" aria-invalid={captionInvalid || undefined}
+                        disabled={!draft.ready || isAttaching}
+                        onChange={(e) => {
+                            const nextCaption = e.target.value;
+                            if (guardReportTextEdit('photoCaption', caption, nextCaption)) void draft.setValue(previous => ({ ...previous, caption: nextCaption }));
+                        }}
                     />
+                    <ReportTextFeedback id="caption-edificio-count" kind="photoCaption" value={caption} />
                     {caption.trim() && !draft.value?.file && !isAttaching && (
                         <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
                             if (window.confirm('¿Quitar la descripción que no tiene foto?')) void draft.setValue(null);
                         }}>Quitar descripción sin foto</button>
                     )}
 
-                    {/* Hidden inputs */}
-                    <input
-                        ref={galleryInputRef}
-                        type="file"
-                        accept={photoGalleryAccept}
-                        className="hidden"
-                        onChange={handleFileSelected}
-                    />
-                    <input
-                        ref={cameraInputRef}
-                        type="file"
-                        accept="image/*"
-                        capture="environment"
-                        className="hidden"
-                        onChange={handleFileSelected}
-                    />
+                    <input {...picker.galleryInput} className="hidden" />
+                    <input {...picker.cameraInput} className="hidden" />
 
                     {/* Action buttons */}
                     <div className="flex flex-col gap-2 sm:flex-row">
                         <button
                             type="button"
-                            onClick={() => galleryInputRef.current?.click()}
-                            disabled={cameraOpen || isUploading || !draft.ready || Boolean(draft.value?.file)}
+                            onClick={picker.openGallery}
+                            disabled={picker.disabled}
                             className="btn btn-secondary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                         >
                             <CustomIcon name={isUploading ? 'sync' : 'image'} size="xs" tone="mist" spin={isUploading} />
@@ -167,19 +164,14 @@ export const ModuleEdificio = memo(({
 
                         <button
                             type="button"
-                            onClick={() => setCameraOpen(true)}
-                            disabled={cameraOpen || isUploading || !draft.ready || Boolean(draft.value?.file)}
+                            onClick={picker.openCamera}
+                            disabled={picker.disabled}
                             className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                         >
                             <CustomIcon name={isUploading ? 'sync' : 'camera'} size="xs" tone="white" spin={isUploading} />
                             Tomar foto
                         </button>
                     </div>
-                    {cameraOpen && <InspectionCamera onPhoto={file => attach({ caption, file }, true)}
-                        onClose={() => setCameraOpen(false)} onFallback={() => {
-                            setCameraOpen(false);
-                            cameraInputRef.current?.click();
-                        }} />}
                 </div>
             )}
         </div>

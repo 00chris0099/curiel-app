@@ -10,6 +10,9 @@ const { prisma, connectAll, disconnectAll } = require('../lib/databases');
 const config = require('../config');
 const { originalPath, readOriginal } = require('../services/inspectionPhotoOriginal');
 const { uploadToCloudinary } = require('../utils/cloudinary');
+const { processConclusionDrafts } = require('../services/inspectionConclusionService');
+const reports = require('../services/inspectionReportService');
+const { buildInspectionReportHtml } = require('../pdf/inspectionReportTemplate');
 
 jest.mock('../utils/cloudinary', () => ({
     ...jest.requireActual('../utils/cloudinary'),
@@ -497,13 +500,184 @@ describe('Inspection Execution Endpoints', () => {
         });
     });
 
+    it('valida los textos nuevos y conserva valores históricos al editar otros campos', async () => {
+        const base = `/api/v1/inspections/${testInspectionId}/execution`;
+        const auth = `Bearer ${adminToken}`;
+        const { body: created } = await request(app).post(`${base}/areas`).set('Authorization', auth).send({ name: 'Área de textos' }).expect(201);
+        const areaId = created.data.area.id;
+        const newObservation = { areaId, title: 'Hallazgo', severity: 'leve', type: 'otro', syncKey: 'text-limit-example' };
+        const addObservation = (data) => request(app).post(`${base}/observations`).set('Authorization', auth).send({ ...newObservation, ...data });
+        const valid = 'á'.repeat(499) + '📷';
+        const legacy = ' ' + 'á'.repeat(501) + ' ';
+        const recommendation = 'r'.repeat(351);
+        await addObservation({ description: valid + 'X', recommendation }).expect(422)
+            .expect(({ body }) => expect(body.error).toMatchObject({ code: 'REPORT_TEXT_TOO_LONG', details: [
+                { field: 'description', limit: 500, excess: 1 }, { field: 'recommendation', limit: 350, excess: 1 }
+            ] }));
+        const { body: result } = await addObservation({ description: valid }).expect(201);
+        const observationId = result.data.observation.id;
+        await prisma.inspecciones.inspectionObservation.update({ where: { id: observationId }, data: { description: legacy, recommendation } });
+        await addObservation({ description: legacy, recommendation }).expect(201)
+            .expect(({ body }) => expect(body.data.observation.description).toBe(legacy));
+        const patch = (data) => request(app).put(`${base}/observations/${observationId}`).set('Authorization', auth).send(data);
+        await patch({ description: legacy, recommendation, severity: 'media' }).expect(200)
+            .expect(({ body }) => expect(body.data.observation).toMatchObject({ description: legacy, recommendation, severity: 'media' }));
+        await patch({ description: legacy.trim() + 'X' }).expect(422);
+        await patch({ description: valid, expected: { description: legacy } }).expect(200);
+
+        const photo = { type: 'area', areaId, url: 'https://example.test/text-limits.jpg' };
+        await request(app).post(`${base}/photos`).set('Authorization', auth).send({ ...photo, caption: 'X'.repeat(251) }).expect(422)
+            .expect(({ body }) => expect(body.error).toMatchObject({ code: 'REPORT_TEXT_TOO_LONG', details: [{ field: 'caption', limit: 250 }] }));
+        await request(app).post(`${base}/photos`).set('Authorization', auth).send({ ...photo, caption: 'X'.repeat(250) }).expect(201);
+
+        const updateSummary = (data) => request(app).put(`${base}/summary`).set('Authorization', auth).send(data);
+        await updateSummary({ generalConclusion: 'C'.repeat(1001), finalRecommendations: 'R'.repeat(1001), metricNotes: 'M'.repeat(1001) })
+            .expect(422).expect(({ body }) => expect(body.error.details.map(item => item.field))
+                .toEqual(['generalConclusion', 'finalRecommendations', 'metricNotes']));
+        const legacyConclusion = 'C'.repeat(1008);
+        await prisma.inspecciones.inspectionSummary.update({ where: { inspectionId: testInspectionId }, data: { generalConclusion: legacyConclusion } });
+        await updateSummary({ generalConclusion: legacyConclusion, finalRecommendations: 'R'.repeat(1000) }).expect(200)
+            .expect(({ body }) => expect(body.data.summary.generalConclusion).toBe(legacyConclusion));
+    });
+
+    it('prepara una conclusión una vez, no la publica sin revisión y conserva el PDF si la IA falla', async () => {
+        const db = prisma.inspecciones;
+        const old = { ...config.conclusions };
+        Object.assign(config.conclusions, { openRouterEnabled: true, openRouterKey: 'sk-or-clave-ficticia' });
+        const fetcher = jest.spyOn(global, 'fetch').mockImplementation(async (_url, { body }) => {
+            const buckets = JSON.parse(JSON.parse(body).messages[1].content);
+            const ref = buckets[0].opciones.find(item => item.etiquetas.includes('drenaje')).ref;
+            return { ok: true, json: async () => ({ usage: { cost: 0 },
+                choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([ref]) } }] }) };
+        });
+        const inspection = await db.inspection.create({ data: {
+            projectName: 'Prueba privada', clientName: 'Cliente confidencial', address: 'Domicilio confidencial',
+            inspectionType: 'general', status: 'en_proceso', scheduledDate: new Date(), inspectorId: testInspectorId,
+            createdById: adminUserId, notes: '[department-inspection-meta]\n{"squareMeters":50}\n[/department-inspection-meta]',
+        } });
+        const url = `/api/v1/inspections/${inspection.id}`;
+        const auth = `Bearer ${inspectorToken}`;
+        const admin = `Bearer ${adminToken}`;
+        const endpoint = `${url}/report/conclusion`;
+        try {
+            const area = await request(app).post(`${url}/execution/areas`).set('Authorization', auth)
+                .send({ name: 'Sala', lengthM: 48, widthM: 1 }).expect(201);
+            const areaId = area.body.data.area.id;
+            for (const type of ['edificio', 'plano']) await request(app).post(`${url}/execution/photos`).set('Authorization', auth)
+                .send({ type, url: `https://example.test/${type}.jpg` }).expect(201);
+            const add = (title, description) => request(app).post(`${url}/execution/observations`).set('Authorization', auth)
+                .send({ areaId, title, description, type: 'sanitario', severity: 'media' }).expect(201);
+            await add('Ajuste pendiente', 'Hay un ajuste pendiente en el registro.');
+            const updatedFinding = await add('Drenaje', 'El drenaje no opera. Cliente confidencial.');
+
+            const payload = { completionId: randomUUID(), generalConclusion: null, finalRecommendations: null };
+            const close = () => request(app).post(`${url}/execution/complete`).set('Authorization', auth).send(payload).expect(200);
+            const first = await close();
+            expect(first.body.data.summary.generalConclusion).toContain('Correcciones en instalaciones sanitarias');
+            await close();
+            expect(fetcher).not.toHaveBeenCalled();
+            expect((await request(app).get(endpoint).set('Authorization', auth).expect(200)).body.data.status).toBe('pending');
+            const snapshot = () => db.inspection.findUniqueOrThrow({ where: { id: inspection.id } }).then(row => reports.loadSnapshot(row));
+            const before = await snapshot();
+            await Promise.all([processConclusionDrafts(), processConclusionDrafts()]);
+            expect(fetcher).toHaveBeenCalledTimes(1);
+            expect(fetcher.mock.calls[0][1].body).not.toContain('confidencial');
+            const draft = (await request(app).get(endpoint).set('Authorization', auth).expect(200)).body.data;
+            expect(draft).toMatchObject({ status: 'ready', source: 'ai', reviewed: false,
+                highlights: [expect.objectContaining({ fact: 'El drenaje no opera. Cliente confidencial.' })] });
+            expect((await snapshot()).version).toBe(before.version);
+            const reviewed = { revision: draft.revision, generalConclusion: 'El revisor confirma que el drenaje requiere corrección.' };
+            await request(app).put(endpoint).set('Authorization', auth).send(reviewed).expect(403);
+            await request(app).put(endpoint).set('Authorization', admin).send(reviewed).expect(200)
+                .expect(({ body }) => expect(body.data.reviewed).toBe(true));
+            const after = await snapshot();
+            expect(after.version).not.toBe(before.version);
+            expect(buildInspectionReportHtml(after.report, { preview: true })).toContain('A corregir: El drenaje no opera.');
+            expect(after.report.summary.generalConclusion).toBe(reviewed.generalConclusion);
+
+            await request(app).put(`${url}/execution/observations/${updatedFinding.body.data.observation.id}`).set('Authorization', admin)
+                .send({ description: 'Se actualizó la comprobación del drenaje.' }).expect(200);
+            await request(app).put(endpoint).set('Authorization', admin).send(reviewed).expect(409);
+            expect((await snapshot()).report).not.toHaveProperty('conclusionHighlights');
+            await request(app).post(`${endpoint}/prepare`).set('Authorization', admin).expect(202);
+            fetcher.mockRejectedValueOnce(new Error('Proveedor sin servicio'));
+            await processConclusionDrafts();
+            const local = (await request(app).get(endpoint).set('Authorization', admin).expect(200)).body.data;
+            expect(local).toMatchObject({ source: 'local', status: 'ready', reviewed: false, canPrepare: false });
+            expect(local.highlights).toHaveLength(1);
+            await request(app).post(`${endpoint}/prepare`).set('Authorization', admin).expect(200);
+            await processConclusionDrafts();
+            expect(fetcher).toHaveBeenCalledTimes(2);
+            expect((await db.inspectionReportPreparation.findUnique({ where: { inspectionId: inspection.id } })).status).toBe('pending');
+        } finally {
+            fetcher.mockRestore();
+            Object.assign(config.conclusions, old);
+            await db.photo.deleteMany({ where: { inspectionId: inspection.id } });
+            await db.inspection.delete({ where: { id: inspection.id } });
+        }
+    });
+
+    it('recalcula Muros y vanos con altas, bajas y cambios al total, sin aceptar una medida manual antigua', async () => {
+        const meta = (squareMeters) => `[department-inspection-meta]\n${JSON.stringify({ squareMeters })}\n[/department-inspection-meta]`;
+        const inspection = await prisma.inspecciones.inspection.create({ data: {
+            projectName: 'Metraje automático', clientName: 'Prueba', address: 'Dirección',
+            inspectionType: 'general', status: 'en_proceso', scheduledDate: new Date(),
+            inspectorId: testInspectorId, createdById: adminUserId, notes: meta(50)
+        } });
+        const base = `/api/v1/inspections/${inspection.id}`;
+        const auth = `Bearer ${adminToken}`;
+        const add = (data) => request(app).post(`${base}/execution/areas`).set('Authorization', auth).send(data).expect(201);
+        const current = async () => {
+            const { body } = await request(app).get(`${base}/execution`).set('Authorization', auth).expect(200);
+            return body.data.areas.filter(area => area.name === 'MUROS Y VANOS');
+        };
+        const setTotal = (squareMeters) => request(app).put(base).set('Authorization', auth).send({ notes: meta(squareMeters) }).expect(200);
+        try {
+            const room = await add({ name: 'Sala', lengthM: 43.25, widthM: 1 });
+            await add({ name: 'Cochera 1', lengthM: 20, widthM: 1 });
+            const [wall] = await current();
+            expect(wall).toMatchObject({ calculatedAreaM2: 6.75, measurementMode: 'automatico' });
+            const legacy = await add({ name: '  Muros   y  vanos ', lengthM: 46.01, widthM: 1, measurementMode: 'manual', syncKey: 'legacy-wall' });
+            expect(legacy.body.data.area.id).toBe(wall.id);
+            await request(app).put(`${base}/execution/areas/${wall.id}`).set('Authorization', auth)
+                .send({ lengthM: 46.01, widthM: 1, measurementMode: 'manual', notes: 'Comparación' })
+                .expect(200).expect(({ body }) => expect(body.data.area).toMatchObject({ calculatedAreaM2: 6.75, notes: 'Comparación' }));
+            await request(app).delete(`${base}/execution/areas/${wall.id}`).set('Authorization', auth).expect(422);
+
+            const bedroom = await add({ name: 'Dormitorio' });
+            expect(await current()).toMatchObject([{ calculatedAreaM2: null }]);
+            await request(app).delete(`${base}/execution/areas/${bedroom.body.data.area.id}`).set('Authorization', auth)
+                .query({ expectedUpdatedAt: bedroom.body.data.area.updatedAt }).expect(200);
+            await setTotal(43.25);
+            expect(await current()).toMatchObject([{ calculatedAreaM2: 0 }]);
+            await setTotal(42);
+            expect(await current()).toMatchObject([{ calculatedAreaM2: null }]);
+            const saved = await prisma.inspecciones.inspectionArea.findUnique({ where: { id: wall.id } });
+            expect(saved.calculatedAreaM2).toBeNull();
+            for (const type of ['edificio', 'plano']) {
+                await request(app).post(`${base}/execution/photos`).set('Authorization', auth)
+                    .send({ type, url: `https://example.test/${type}.jpg`, clientId: `metric-${type}` }).expect(201);
+            }
+            await request(app).post(`${base}/execution/complete`).set('Authorization', auth)
+                .send({ generalConclusion: 'Revisión de metraje' }).expect(422)
+                .expect(({ body }) => expect(body.error).toMatchObject({ code: 'WALL_AREA_INCONSISTENT' }));
+            await request(app).put(`${base}/execution/areas/${room.body.data.area.id}`).set('Authorization', auth)
+                .send({ lengthM: 40 }).expect(200);
+            expect(await current()).toMatchObject([{ calculatedAreaM2: 2 }]);
+        } finally {
+            await prisma.media.photo.deleteMany({ where: { inspectionId: inspection.id } });
+            await prisma.inspecciones.inspection.delete({ where: { id: inspection.id } });
+        }
+    });
+
     describe('POST /api/v1/inspections/:id/execution/complete', () => {
         it('impide cerrar sin fotos, confirma el cierre una vez y guarda la nota métrica', async () => {
             const inspection = await prisma.inspecciones.inspection.create({
                 data: {
                     projectName: 'Cierre sincronizado', clientName: 'Prueba', address: 'Dirección',
                     inspectionType: 'general', status: 'en_proceso', scheduledDate: new Date(),
-                    inspectorId: testInspectorId, createdById: adminUserId
+                    inspectorId: testInspectorId, createdById: adminUserId,
+                    notes: '[department-inspection-meta]\n{"squareMeters":50}\n[/department-inspection-meta]'
                 }
             });
             const base = `/api/v1/inspections/${inspection.id}`;
@@ -520,13 +694,16 @@ describe('Inspection Execution Endpoints', () => {
                     .send({ status: 'finalizada' }).expect(400);
 
                 await request(app).post(`${base}/execution/areas`).set('Authorization', auth)
-                    .send({ name: 'Muros y vanos', lengthM: 3, widthM: 1, syncKey: 'muro-local' }).expect(201);
+                    .send({ name: 'Sala', lengthM: 47, widthM: 1, syncKey: 'sala-local' }).expect(201);
                 for (const type of ['edificio', 'plano']) {
                     await request(app).post(`${base}/execution/photos`).set('Authorization', auth)
                         .send({ type, url: `https://example.test/${type}.jpg`, clientId: `fixture-${type}` }).expect(201);
                 }
 
                 const close = () => request(app).post(`${base}/execution/complete`).set('Authorization', auth).send(closure);
+                await request(app).post(`${base}/execution/complete`).set('Authorization', auth)
+                    .send({ ...closure, metricNotes: 'M'.repeat(1001) }).expect(422)
+                    .expect(({ body }) => expect(body.error.code).toBe('REPORT_TEXT_TOO_LONG'));
                 const first = await close().expect(200);
                 const replay = await close().expect(200);
                 expect(first.body.data.inspection.status).toBe('lista_revision');

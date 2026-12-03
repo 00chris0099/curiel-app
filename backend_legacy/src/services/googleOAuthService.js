@@ -1,5 +1,4 @@
 const { createHash, randomBytes, timingSafeEqual } = require('crypto');
-const { google } = require('googleapis');
 const config = require('../config');
 const { AppError } = require('../middlewares/errorHandler');
 const { TOKEN_EXPIRY_BUFFER } = require('./googleTokenStore');
@@ -25,6 +24,8 @@ function createOAuthClient() {
         throw new AppError('La conexión con Google Drive no está configurada', 503, 'GOOGLE_NOT_CONFIGURED');
     }
 
+    // Drive is optional; do not load its SDK to start the API or render PDF/Word.
+    const { google } = require('googleapis');
     return new google.auth.OAuth2({
         clientId,
         clientSecret,

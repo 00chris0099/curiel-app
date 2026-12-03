@@ -2,16 +2,18 @@ import type { CreateInspectionPhotoDto, InspectionObservation, InspectionPhoto, 
 import { fieldsChanged, photoFields } from '../utils/offlineEdits'
 import { prepareInspectionPhoto, type PhotoPoint } from '../utils/inspectionPhotoInput'
 import { addObservationEditorChanges, createLocalId, getServerIdForLocalId, photoQueueKey } from '../utils/offlineDb'
+import { assertReportText, normalizeReportText } from '../utils/reportTextLimits'
 
 export type CapturePriority = ObservationSeverity | 'informativa'
 
 export type ObservationCaptureDraft = {
     areaId: string
     description: string
+    recommendation?: string
     file: File | null
     editor?: boolean
     priority?: CapturePriority
-    observation?: Pick<InspectionObservation, 'id' | 'description' | 'severity'>
+    observation?: Pick<InspectionObservation, 'id' | 'description' | 'severity' | 'recommendation'>
     informativePhoto?: Pick<InspectionPhoto, 'id' | 'caption' | 'isMain'>
     mutationId?: string
     editRevision?: string
@@ -24,8 +26,9 @@ export function newObservationCapture(areaId: string, observation?: InspectionOb
     return {
         areaId, editor: true, file: null,
         description: observation?.description || '',
+        recommendation: observation?.recommendation ?? '',
         priority: observation?.severity ?? 'leve',
-        observation: observation && { id: observation.id, description: observation.description, severity: observation.severity },
+        observation: observation && { id: observation.id, description: observation.description, severity: observation.severity, recommendation: observation.recommendation },
         mutationId: createLocalId('local-observation'),
         editRevision: createLocalId('capture-edit'),
     }
@@ -37,8 +40,13 @@ export function editInformativePhoto(areaId: string, photo: InspectionPhoto): Ob
 }
 
 export async function saveObservationCapture(accountId: string, inspectionId: string, areaId: string, draft: ObservationCaptureDraft) {
-    const description = draft.description.trim()
+    const description = normalizeReportText(draft.description)
+    const recommendation = normalizeReportText(draft.recommendation) || null
     const priority = draft.priority ?? 'informativa'
+    const informative = Boolean(draft.informativePhoto) || priority === 'informativa'
+    assertReportText(informative ? 'photoCaption' : 'observationDescription', description,
+        informative ? 'Pie de foto' : 'Descripción del hallazgo', informative ? draft.informativePhoto?.caption : draft.observation?.description)
+    if (!informative) assertReportText('observationRecommendation', recommendation, 'Recomendación del hallazgo', draft.observation?.recommendation)
     const mutationId = draft.mutationId || createLocalId('local-observation')
     const items: Parameters<typeof addObservationEditorChanges>[2] = []
     let observationId = draft.observation?.id
@@ -51,8 +59,8 @@ export async function saveObservationCapture(accountId: string, inspectionId: st
         if (observationId) throw new Error('Un hallazgo guardado no se puede convertir en una foto informativa.')
         if (!draft.file) throw new Error('Adjunta una foto para guardar la evidencia informativa.')
     } else if (draft.observation) {
-        const baseline = { description: draft.observation.description || '', severity: draft.observation.severity }
-        const data = fieldsChanged(baseline, { description, severity: priority })
+        const baseline = { description: draft.observation.description || '', severity: draft.observation.severity, recommendation: draft.observation.recommendation ?? null }
+        const data = fieldsChanged(baseline, { description, severity: priority, ...(draft.recommendation === undefined ? {} : { recommendation }) })
         if (data) items.push({
             inspectionId, entityType: 'observation', action: 'update',
             id: 'editor-observation:' + mutationId, targetId: draft.observation.id, data,
@@ -64,7 +72,7 @@ export async function saveObservationCapture(accountId: string, inspectionId: st
             inspectionId, entityType: 'observation', action: 'create', clientId: mutationId,
             id: 'observation:' + mutationId, data: {
                 areaId, title: Array.from(description.replace(/\s+/g, ' ')).slice(0, 76).join(''),
-                description, severity: priority, type: 'acabados',
+                description, severity: priority, type: 'acabados', ...(recommendation ? { recommendation } : {}),
             },
         })
     }

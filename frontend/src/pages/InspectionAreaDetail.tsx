@@ -3,22 +3,26 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
-import { InspectionCamera } from '../components/InspectionCamera';
 import { AutoResizeTextarea } from '../components/AutoResizeTextarea';
+import { ReportTextFeedback } from '../components/ReportTextFeedback';
 import { Loader } from '../components/Loader';
 import ConnectionStatus from '../components/ConnectionStatus';
 import OfflineConflictControl from '../components/OfflineConflictControl';
+import { PendingReportTextCorrection } from '../components/PendingReportTextCorrection';
 import { useOfflineSync } from '../hooks/useOfflineSync';
 import { useFieldDraft } from '../hooks/useFieldDraft';
 import { useCapturePreview } from '../hooks/useCapturePreview';
+import { useInspectionPhotoPicker } from '../hooks/useInspectionPhotoPicker';
 import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
-import { getManualOnline } from '../hooks/useOnlineStatus';
+import { syncTransportAvailable } from '../services/connectivity';
 import { areaFields, fieldsChanged, observationFields, photoFields } from '../utils/offlineEdits';
-import { isWallArea } from '../utils/wallMeasurements';
+import { areaMeasurement, calculateWallMeasurement, isWallArea, wallMeasurementMessage } from '../utils/wallMeasurements';
+import { parseDepartmentInspectionNotes } from '../utils/inspectionMetadata';
+import { reportTextState } from '../utils/reportTextLimits';
+import { guardReportTextEdit } from '../utils/guardReportTextEdit';
 import { loadFieldExecution } from '../services/fieldExecution.service';
 import { saveFieldCapture } from '../services/fieldCapture.service';
 import { downloadPhotoCopy } from '../utils/unsavedPhotos';
-import { photoGalleryAccept } from '../utils/inspectionPhotoInput';
 import syncService from '../services/sync.service';
 import { useAuthStore } from '../store/authStore';
 import type {
@@ -134,15 +138,16 @@ export const InspectionAreaDetail = () => {
     const photoDraft = useFieldDraft<PhotoFormState>(accountId, id, areaId, 'photo-caption');
     const observationForm = observationDraft.value?.values ?? emptyObservationForm;
     const areaPhotoForm = photoDraft.value ?? emptyAreaPhotoForm;
+    const savedObservation = observationDraft.value?.base;
+    const observationDescriptionInvalid = reportTextState('observationDescription', observationForm.description, savedObservation?.description).invalid;
+    const observationRecommendationInvalid = reportTextState('observationRecommendation', observationForm.recommendation, savedObservation?.recommendation).invalid;
+    const photoCaptionInvalid = reportTextState('photoCaption', areaPhotoForm.caption).invalid;
     const editingObservationId = observationDraft.value?.targetId ?? null;
     const [isSaving, setIsSaving] = useState(false);
     const [isSavingObservation, setIsSavingObservation] = useState(false);
     const [localWriteError, setLocalWriteError] = useState<string | null>(null);
-    const areaGalleryInputRef = useRef<HTMLInputElement>(null);
-    const areaCameraInputRef = useRef<HTMLInputElement>(null);
     const savingPhoto = useRef(false);
     const [isSavingPhoto, setIsSavingPhoto] = useState(false);
-    const [cameraOpen, setCameraOpen] = useState(false);
     const pendingPhoto = areaPhotoForm.file;
     const { url: previewUrl, loading: previewLoading } = useCapturePreview(pendingPhoto, photoDraft.status === 'saved');
 
@@ -170,7 +175,7 @@ export const InspectionAreaDetail = () => {
 
         try {
             await loadFieldExecution({
-                accountId, inspectionId: id, subjectId: areaId, online: navigator.onLine && getManualOnline(),
+                accountId, inspectionId: id, subjectId: areaId, online: syncTransportAvailable(),
                 localOnly: preferSnapshot, signal: controller.signal,
                 onCacheError: () => setLocalWriteError('No se pudo actualizar la copia sin conexión. Revisa el espacio disponible.'),
                 present: (data, pending, normalizedArea) => {
@@ -226,17 +231,16 @@ export const InspectionAreaDetail = () => {
     const canEditExecutionContent = areaDraft.ready && observationDraft.ready && photoDraft.ready
         && !hasPendingCompletion && canManageExecutionContent(execution?.inspection ?? null, user || null);
     const areaForm = areaDraft.value?.values ?? (selectedArea ? toAreaForm(selectedArea) : blankArea);
+    const wall = Boolean(selectedArea && isWallArea(selectedArea.name));
+    const historical = execution?.inspection?.status === 'finalizada' || execution?.inspection?.status === 'cancelada';
     const photoSource = useOfflinePhotoDisplay(accountId, id, areaPhotos, queueItems, isOnline);
     const draftStatus = [areaDraft.status, observationDraft.status, photoDraft.status];
 
-    const areaCalculated = useMemo(() => {
-        const length = Number(areaForm.lengthM);
-        const width = Number(areaForm.widthM);
-        if (!areaForm.lengthM || !areaForm.widthM || isNaN(length) || isNaN(width)) {
-            return 0;
-        }
-        return Number((length * width).toFixed(2));
-    }, [areaForm.lengthM, areaForm.widthM]);
+    const areaCalculated = areaMeasurement(areaForm.lengthM ? Number(areaForm.lengthM) : null, areaForm.widthM ? Number(areaForm.widthM) : null);
+    const measurement = calculateWallMeasurement(parseDepartmentInspectionNotes(execution?.inspection?.notes).metadata?.squareMeters,
+        (execution?.areas ?? []).map(area => area.id === selectedArea?.id && !wall ? {
+            ...area, name: areaForm.name || area.name, category: areaForm.category, calculatedAreaM2: areaCalculated,
+        } : area));
 
     const handleAreaFormChange = <K extends keyof AreaFormState>(field: K, value: AreaFormState[K]) => {
         if (!selectedArea || !canEditExecutionContent) return;
@@ -249,12 +253,17 @@ export const InspectionAreaDetail = () => {
     const saveArea = async () => {
         const draft = areaDraft.value;
         if (!id || !areaId || !draft || !canEditExecutionContent || isSaving) return;
+        if (!wall && isWallArea(draft.values.name)) {
+            toast.error('El nombre Muros y vanos está reservado para el cálculo automático.');
+            return;
+        }
         const data = fieldsChanged(draft.base, {
-            name: draft.values.name.trim().toUpperCase(), category: draft.values.category.trim(),
-            ...(isWallArea(draft.values.name) && (Number(draft.values.lengthM) !== draft.base.lengthM || Number(draft.values.widthM) !== draft.base.widthM)
-                ? { measurementMode: 'manual' as const } : {}),
-            lengthM: draft.values.lengthM ? Number(draft.values.lengthM) : null,
-            widthM: draft.values.widthM ? Number(draft.values.widthM) : null,
+            ...(wall ? {} : {
+                name: draft.values.name.trim().toUpperCase(),
+                lengthM: draft.values.lengthM ? Number(draft.values.lengthM) : null,
+                widthM: draft.values.widthM ? Number(draft.values.widthM) : null,
+            }),
+            category: draft.values.category.trim(),
             ceilingHeightM: draft.values.ceilingHeightM ? Number(draft.values.ceilingHeightM) : null,
             notes: draft.values.notes.trim() || null, status: draft.values.status,
         });
@@ -320,6 +329,7 @@ export const InspectionAreaDetail = () => {
         event.preventDefault();
         const draft = observationDraft.value;
         if (!id || !areaId || !draft || !canEditExecutionContent || isSavingObservation) return;
+        if (observationDescriptionInvalid || observationRecommendationInvalid) return;
         const payload = {
             areaId: resolvedAreaId || areaId, title: draft.values.title.trim(), description: draft.values.description.trim(),
             severity: draft.values.severity, type: draft.values.type, recommendation: draft.values.recommendation.trim() || null,
@@ -411,21 +421,19 @@ export const InspectionAreaDetail = () => {
         }
     };
 
-    const acceptAreaPhoto = (file: File) => {
-        if (!id || !areaId || !photoDraft.ready || !canEditExecutionContent || savingPhoto.current) return Promise.resolve(false);
-        if (pendingPhoto && pendingPhoto !== file && !window.confirm('¿Reemplazar la captura que todavía no adjuntaste?')) return Promise.resolve(false);
-        return setAreaPhotoForm(form => form.file === file ? form : { ...form, file, quarterTurns: 0 });
-    };
-
-    const handleAreaFileSelected = (event: React.ChangeEvent<HTMLInputElement>) => {
-        const file = event.target.files?.[0];
-        event.target.value = '';
-        if (file) void acceptAreaPhoto(file);
-    };
+    const photoPicker = useInspectionPhotoPicker({
+        scope: JSON.stringify([accountId, id, 'area', areaId]),
+        canPick: Boolean(id && areaId && canEditExecutionContent && photoDraft.ready && !isSavingPhoto
+            && photoDraft.status !== 'saving' && photoDraft.status !== 'error'
+            && (areaPhotoForm.type !== 'observacion' || areaPhotoForm.observationId)),
+        replacePrompt: pendingPhoto ? '¿Reemplazar la captura que todavía no adjuntaste?' : undefined,
+        onPhoto: file => setAreaPhotoForm(form => ({ ...form, file, quarterTurns: 0 })),
+    });
 
     const handleSaveAreaPhoto = async () => {
         const draft = photoDraft.value;
         if (!id || !areaId || !draft?.file || !canEditExecutionContent || savingPhoto.current) return;
+        if (photoCaptionInvalid) return;
         if (draft.type === 'observacion' && !draft.observationId) {
             toast.error('Elige el hallazgo para conservar la prioridad de la foto.');
             return;
@@ -453,7 +461,7 @@ export const InspectionAreaDetail = () => {
     };
 
     const handleBack = async () => {
-        if (savingPhoto.current) {
+        if (savingPhoto.current || photoPicker.receiving) {
             toast.error('Espera a que termine de guardarse la foto.');
             return;
         }
@@ -532,6 +540,12 @@ export const InspectionAreaDetail = () => {
             {queueItems.filter(item => item.syncStatus === 'failed').map(item => (
                 <div key={item.id} className="rounded-lg border border-amber-300 p-3 text-sm dark:border-amber-700">
                     <p>{item.errorMessage || 'El cambio sigue pendiente en este teléfono.'}</p>
+                    <PendingReportTextCorrection key={item.updatedAt} accountId={accountId} item={item} disabled={isSyncing}
+                        onCorrected={() => {
+                            void loadExecution(true);
+                            void refreshPendingCount();
+                            if (isOnline) void syncNow();
+                        }} />
                     <OfflineConflictControl accountId={accountId} item={item} />
                     <div className="mt-2 flex flex-wrap gap-2">
                         {item.entityType === 'photo' && item.action === 'create' && item.file &&
@@ -553,7 +567,8 @@ export const InspectionAreaDetail = () => {
                         <label className="block text-sm font-medium mb-2">Nombre</label>
                         <input
                             type="text"
-                            value={areaForm.name}
+                            value={wall ? selectedArea.name : areaForm.name}
+                            readOnly={wall}
                             onChange={(e) => handleAreaFormChange('name', e.target.value.toUpperCase())}
                             className="input uppercase"
                             required
@@ -574,28 +589,32 @@ export const InspectionAreaDetail = () => {
                             <option value="privado">Privado</option>
                             <option value="baño">Baño</option>
                             <option value="estructura/acabados">Estructura/Acabados</option>
+                            <option value="metraje del inmueble">Incluido en el área declarada</option>
+                            <option value="anexo">Anexo (fuera del área declarada)</option>
                         </select>
                     </div>
-                    <div>
+                    {!wall && <div>
                         <label className="block text-sm font-medium mb-2">Largo (m)</label>
                         <input
                             type="number"
+                            min="0.01"
                             step="0.01"
                             value={areaForm.lengthM}
                             onChange={(e) => handleAreaFormChange('lengthM', e.target.value)}
                             className="input"
                         />
-                    </div>
-                    <div>
+                    </div>}
+                    {!wall && <div>
                         <label className="block text-sm font-medium mb-2">Ancho (m)</label>
                         <input
                             type="number"
+                            min="0.01"
                             step="0.01"
                             value={areaForm.widthM}
                             onChange={(e) => handleAreaFormChange('widthM', e.target.value)}
                             className="input"
                         />
-                    </div>
+                    </div>}
                     <div>
                         <label className="block text-sm font-medium mb-2">Altura (m) - opcional</label>
                         <input
@@ -609,7 +628,10 @@ export const InspectionAreaDetail = () => {
                     <div>
                         <label className="block text-sm font-medium mb-2">Área calculada</label>
                         <div className="input bg-gray-50 dark:bg-gray-800">
-                            {areaCalculated} m²
+                            {wall ? historical
+                                ? selectedArea.calculatedAreaM2 == null ? 'Sin medida registrada' : `${selectedArea.calculatedAreaM2} m²`
+                                : wallMeasurementMessage(measurement)
+                                : areaCalculated === null ? 'Sin medida' : `${areaCalculated.toFixed(2)} m²`}
                         </div>
                     </div>
                     <div>
@@ -625,6 +647,7 @@ export const InspectionAreaDetail = () => {
                         </select>
                     </div>
                 </div>
+                {!wall && !historical && <p role="status" className="mt-2 text-sm">Muros y vanos: {wallMeasurementMessage(measurement)}</p>}
                 <div className="mt-4">
                     <label className="block text-sm font-medium mb-2">Notas</label>
                     <textarea
@@ -696,17 +719,33 @@ export const InspectionAreaDetail = () => {
                                 </div>
                             </fieldset>
                             <div className="md:col-span-2">
-                                <label className="block text-sm font-medium mb-2">Descripción</label>
-                    <AutoResizeTextarea
-                        value={observationForm.description}
-                        onChange={(value) => setObservationForm(prev => ({ ...prev, description: value }))}
-                        minHeightClass="!min-h-[220px] sm:!min-h-[260px]"
-                    />
+                                <label htmlFor="area-observation-description" className="block text-sm font-medium mb-2">Descripción</label>
+                                <AutoResizeTextarea id="area-observation-description" value={observationForm.description}
+                                    reportTextKind="observationDescription"
+                                    aria-describedby="area-observation-description-count" aria-invalid={observationDescriptionInvalid}
+                                    onChange={(value) => setObservationForm(prev => ({ ...prev, description: value }))}
+                                    minHeightClass="!min-h-[160px] sm:!min-h-[200px]" />
+                                <ReportTextFeedback id="area-observation-description-count" kind="observationDescription"
+                                    value={observationForm.description} saved={savedObservation?.description} />
                             </div>
+                            <details className="md:col-span-2" open={observationRecommendationInvalid || undefined}>
+                                <summary className="cursor-pointer text-sm font-semibold">Recomendación (opcional)</summary>
+                                <label htmlFor="area-observation-recommendation" className="sr-only">Recomendación del hallazgo</label>
+                                <textarea id="area-observation-recommendation" rows={3} value={observationForm.recommendation}
+                                    className="input mt-2" aria-describedby="area-observation-recommendation-count"
+                                    aria-invalid={observationRecommendationInvalid || undefined}
+                                    onChange={(event) => {
+                                        const recommendation = event.target.value;
+                                        if (guardReportTextEdit('observationRecommendation', observationForm.recommendation, recommendation))
+                                            setObservationForm(prev => ({ ...prev, recommendation }));
+                                    }} />
+                                <ReportTextFeedback id="area-observation-recommendation-count" kind="observationRecommendation"
+                                    value={observationForm.recommendation} saved={savedObservation?.recommendation} />
+                            </details>
                         </div>
                         {canEditExecutionContent && (
                             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                                <button type="submit" className="btn btn-primary" disabled={isSavingObservation}>
+                                <button type="submit" className="btn btn-primary" disabled={isSavingObservation || observationDescriptionInvalid || observationRecommendationInvalid}>
                                     {editingObservationId ? 'Actualizar' : 'Guardar'} observación
                                 </button>
                                 <button
@@ -769,7 +808,7 @@ export const InspectionAreaDetail = () => {
                 <p className="mb-4 text-sm text-gray-500 dark:text-gray-400">
                     Marca una foto como principal para darle una página propia. Vincula las fotos de hallazgos a su observación para incluir su prioridad y descripción en el PDF.
                 </p>
-                <fieldset disabled={isSavingPhoto} className="mb-6 min-w-0 space-y-4">
+                <fieldset disabled={isSavingPhoto || photoPicker.receiving} className="mb-6 min-w-0 space-y-4">
                     {pendingPhoto && (
                         <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-gray-700 dark:bg-gray-900">
                             <div className="grid aspect-[4/3] max-h-72 place-items-center overflow-hidden bg-slate-900">
@@ -813,14 +852,20 @@ export const InspectionAreaDetail = () => {
                             </select>
                         </div>
                         <div>
-                            <label className="block text-sm font-medium mb-2">Descripción (opcional)</label>
-                            <input
-                                type="text"
+                            <label htmlFor="area-photo-caption" className="block text-sm font-medium mb-2">Descripción (opcional)</label>
+                            <textarea
+                                id="area-photo-caption"
+                                rows={2}
                                 value={areaPhotoForm.caption}
-                                onChange={(e) => setAreaPhotoForm(prev => ({ ...prev, caption: e.target.value }))}
+                                aria-describedby="area-photo-caption-count" aria-invalid={photoCaptionInvalid || undefined}
+                                onChange={(e) => {
+                                    const caption = e.target.value;
+                                    if (guardReportTextEdit('photoCaption', areaPhotoForm.caption, caption)) setAreaPhotoForm(prev => ({ ...prev, caption }));
+                                }}
                                 className="input"
                                 placeholder="Referencia o nota de la foto..."
                             />
+                            <ReportTextFeedback id="area-photo-caption-count" kind="photoCaption" value={areaPhotoForm.caption} />
                         </div>
                     </div>
 
@@ -839,29 +884,15 @@ export const InspectionAreaDetail = () => {
 
                     {canEditExecutionContent && (
                         <div>
-                            {/* Hidden file inputs */}
-                            <input
-                                ref={areaGalleryInputRef}
-                                type="file"
-                                accept={photoGalleryAccept}
-                                className="hidden"
-                                onChange={handleAreaFileSelected}
-                            />
-                            <input
-                                ref={areaCameraInputRef}
-                                type="file"
-                                accept="image/*"
-                                capture="environment"
-                                className="hidden"
-                                onChange={handleAreaFileSelected}
-                            />
+                            <input {...photoPicker.galleryInput} className="hidden" />
+                            <input {...photoPicker.cameraInput} className="hidden" />
 
                             {/* Action buttons */}
                             <div className="flex flex-col gap-2 sm:flex-row">
                                 <button
                                     type="button"
-                                    onClick={() => areaGalleryInputRef.current?.click()}
-                                    disabled={cameraOpen || !photoDraft.ready || isSavingPhoto || (areaPhotoForm.type === 'observacion' && !areaPhotoForm.observationId)}
+                                    onClick={photoPicker.openGallery}
+                                    disabled={photoPicker.disabled}
                                     className="btn btn-secondary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                                 >
                                     <CustomIcon name="image" size="xs" tone="mist" />
@@ -869,29 +900,26 @@ export const InspectionAreaDetail = () => {
                                 </button>
                                 <button
                                     type="button"
-                                    onClick={() => setCameraOpen(true)}
-                                    disabled={cameraOpen || !photoDraft.ready || isSavingPhoto || (areaPhotoForm.type === 'observacion' && !areaPhotoForm.observationId)}
+                                    onClick={photoPicker.openCamera}
+                                    disabled={photoPicker.disabled}
                                     className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
                                 >
                                     <CustomIcon name="camera" size="xs" tone="white" />
                                     Cámara
                                 </button>
                             </div>
-                            {cameraOpen && <InspectionCamera onPhoto={acceptAreaPhoto} onClose={() => setCameraOpen(false)} onFallback={() => {
-                                setCameraOpen(false);
-                                areaCameraInputRef.current?.click();
-                            }} />}
+                            {photoPicker.notice && <p role="status" className="mt-2 text-sm text-amber-800 dark:text-amber-200">{photoPicker.notice}</p>}
                         </div>
                     )}
                     {canEditExecutionContent && (pendingPhoto || areaPhotoForm.caption.trim()) && (
                         <div className="space-y-2">
                             <p role="status" className="text-sm text-gray-600 dark:text-gray-300">
-                                {isSavingPhoto ? 'Guardando en este equipo…' : pendingPhoto
+                                {isSavingPhoto || photoPicker.receiving ? 'Guardando en este equipo…' : pendingPhoto
                                     ? 'Captura en borrador. Pulsa «Guardar foto» para adjuntarla a esta área.'
                                     : 'La descripción no tiene una foto. Elige una o quita la descripción.'}
                             </p>
                             {pendingPhoto
-                                ? <button type="button" className="btn btn-primary min-h-11 w-full" disabled={cameraOpen || isSavingPhoto} onClick={() => void handleSaveAreaPhoto()}>
+                                ? <button type="button" className="btn btn-primary min-h-11 w-full" disabled={photoCaptionInvalid || photoPicker.receiving || isSavingPhoto || photoDraft.status !== 'saved'} onClick={() => void handleSaveAreaPhoto()}>
                                     {isSavingPhoto ? 'Guardando foto…' : 'Guardar foto'}
                                 </button>
                                 : <button type="button" className="btn btn-secondary min-h-11" onClick={() => {

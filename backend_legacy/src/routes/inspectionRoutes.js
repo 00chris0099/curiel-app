@@ -64,6 +64,9 @@ router.get('/:id/report/delivery', authorize('admin', 'arquitecto'), requireInsp
 router.post('/:id/report/delivery/retry', authorize('admin', 'arquitecto'), requireInspectionReportAccess, inspectionReportController.retryReportDelivery);
 router.get('/:id/report/preparation', authorize('admin', 'arquitecto', 'supervisor', 'inspector'), requireInspectionReportAccess, inspectionReportController.getPreparation);
 router.post('/:id/report/preparation/retry', authorize('admin', 'arquitecto', 'supervisor', 'inspector'), requireInspectionReportAccess, inspectionReportController.retryPreparation);
+router.get('/:id/report/conclusion', authorize('admin', 'arquitecto', 'supervisor', 'inspector'), requireInspectionReportAccess, inspectionReportController.readConclusion);
+router.post('/:id/report/conclusion/prepare', authorize('admin', 'arquitecto'), requireInspectionReportAccess, inspectionReportController.prepareConclusion);
+router.put('/:id/report/conclusion', authorize('admin', 'arquitecto'), requireInspectionReportAccess, inspectionReportController.saveConclusion);
 
 const reissues = express.Router({ mergeParams: true });
 reissues.get('/', inspectionReportController.getReportReissues);

@@ -8,12 +8,14 @@ const statusText: Record<InspectionReportDelivery['status'], string> = {
     not_requested: 'No se solicitó el envío por correo.',
     pending: 'En cola para envío.',
     sending: 'El servidor está procesando el envío.',
-    failed: 'No se pudo enviar el informe después de varios intentos.',
+    failed: 'No se pudo enviar el informe.',
     sent: 'Correo aceptado por el servidor de correo. No confirma su recepción o lectura.',
 }
 
 const failureText: Record<string, string> = {
     SMTP_NOT_DELIVERED: 'Revisa la configuración del correo y el destinatario.',
+    SMTP_AUTH_FAILED: 'El proveedor rechazó el usuario o la contraseña SMTP. Corrige la configuración del backend antes de reintentar.',
+    SMTP_NOT_CONFIGURED: 'El backend no tiene las credenciales SMTP configuradas. Configúralas antes de reintentar.',
     PUBLIC_HTTPS_REQUIRED: 'El enlace público del informe necesita una dirección HTTPS.',
     PDF_EXPORT_FAILED: 'No se pudo preparar el PDF final.',
     PDF_ARCHIVE_PENDING: 'Todavía no se pudo guardar el PDF final.',

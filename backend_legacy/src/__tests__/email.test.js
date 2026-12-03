@@ -1,6 +1,7 @@
 const emailService = require('../services/emailService');
 const { resetTransporter } = require('../services/emailService');
 const { welcomeEmail, passwordResetEmail, evaluationEmail } = require('../utils/emailTemplates');
+const { __mockSendMail: mockSendMail } = require('nodemailer');
 
 // Mock nodemailer
 jest.mock('nodemailer', () => {
@@ -54,7 +55,20 @@ describe('Email Service', () => {
 
             expect(result.success).toBe(true);
             expect(result.dryRun).toBe(true);
+            expect(result.code).toBe('SMTP_NOT_CONFIGURED');
         });
+
+        it.each([[535, 'SMTP_AUTH_FAILED', 1], [454, 'SMTP_NOT_DELIVERED', 2]])(
+            'distingue el rechazo SMTP %s de una interrupción temporal sin exponer el mensaje del proveedor',
+            async (responseCode, code, calls) => {
+                process.env.SMTP_USER = 'test@curiel.com';
+                process.env.SMTP_PASSWORD = 'test-password';
+                mockSendMail.mockRejectedValueOnce(Object.assign(new Error('Datos internos de prueba'), { code: 'EAUTH', responseCode }));
+                const message = { to: 'recipient@test.com', subject: 'Prueba' };
+                expect(await emailService.sendEmail(message)).toEqual({ success: false, code });
+                await emailService.sendEmail(message);
+                expect(mockSendMail).toHaveBeenCalledTimes(calls);
+            });
     });
 });
 

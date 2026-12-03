@@ -6,13 +6,14 @@ import { Loader } from '../components/Loader';
 import { type CustomIconName } from '../components/CustomIcon';
 import ConnectionStatus from '../components/ConnectionStatus';
 import OfflineConflictControl from '../components/OfflineConflictControl';
+import { PendingReportTextCorrection } from '../components/PendingReportTextCorrection';
 import { ReportPreparationStatus } from '../components/inspections/ReportPreparationStatus';
 import { useOfflineSync } from '../hooks/useOfflineSync';
 import { useInspectionSteps } from '../hooks/useInspectionSteps';
 import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
 import { fieldsChanged, photoFields } from '../utils/offlineEdits';
-import { isWallArea, wallRemainder } from '../utils/wallMeasurements';
-import { getManualOnline } from '../hooks/useOnlineStatus';
+import { calculateWallMeasurement, isWallArea, wallMeasurementMessage } from '../utils/wallMeasurements';
+import { syncTransportAvailable } from '../services/connectivity';
 import inspectionService from '../services/inspection.service';
 import { loadFieldExecution } from '../services/fieldExecution.service';
 import { saveFieldCapture } from '../services/fieldCapture.service';
@@ -34,6 +35,7 @@ import {
     canSendExecutionToReview,
 } from '../utils/inspectionPermissions';
 import { parseDepartmentInspectionNotes } from '../utils/inspectionMetadata';
+import { reportTextFields, reportTextState, summaryTextFields } from '../utils/reportTextLimits';
 import {
     addSyncQueueItem,
     createLocalId,
@@ -43,9 +45,8 @@ import {
     getInspectionDraftIssues,
     getOfflinePhotoPreviews,
     prepareOfflinePhotos,
-    saveExecutionDraft,
     saveFieldDraft,
-    clearExecutionDraft,
+    writeExecutionDraft,
     mergeExecutionWithQueue,
     isCompletionItem,
     type OfflineSyncItem,
@@ -76,6 +77,15 @@ type CompletionBlocker = {
     discard?: () => void;
 };
 
+type ExecutionDraftState = {
+    scope: string;
+    stamp: string | null;
+    summary: SummaryFormState | null;
+    metric: string | null;
+    expected: UpdateInspectionExecutionSummaryDto['expected'];
+    conflict: boolean;
+};
+
 export const InspectionExecution = () => {
     const { id } = useParams<{ id: string }>();
     const navigate = useNavigate();
@@ -103,7 +113,10 @@ export const InspectionExecution = () => {
     const draftScope = `${accountId}:${id || ''}`;
     const execution = loadedExecution?.scope === draftScope ? loadedExecution.data : null;
     const [restoredDraftScope, setRestoredDraftScope] = useState('');
+    const [draftReadErrorScope, setDraftReadErrorScope] = useState('');
+    const [draftReadAttempt, setDraftReadAttempt] = useState(0);
     const draftWrite = useRef(Promise.resolve());
+    const trackedDraft = useRef<ExecutionDraftState | null>(null);
     const submitting = useRef(false);
     const [queueItems, setQueueItems] = useState<OfflineSyncItem[]>([]);
     const [previewRevision, setPreviewRevision] = useState(0);
@@ -127,7 +140,7 @@ export const InspectionExecution = () => {
 
         try {
             await loadFieldExecution({
-                accountId, inspectionId: id, online: navigator.onLine && getManualOnline(),
+                accountId, inspectionId: id, online: syncTransportAvailable(),
                 localOnly: preferSnapshot, signal: controller.signal,
                 present: (data, pending) => {
                     setQueueItems(pending);
@@ -166,30 +179,53 @@ export const InspectionExecution = () => {
     useEffect(() => {
         if (!id || !accountId) return;
         let active = true;
-        void draftWrite.current.then(() => getExecutionDraft(accountId, id)).catch(() => undefined).then(draft => {
+        void draftWrite.current.then(async () => {
+            try { return await getExecutionDraft(accountId, id); }
+            catch (error) {
+                if (!active) throw error;
+                return getExecutionDraft(accountId, id);
+            }
+        }).then(draft => {
             if (!active) return;
             const form = draft?.summaryForm;
             const status = form?.reportStatus;
-            setSummaryDraft(typeof form?.generalConclusion === 'string' && typeof form.finalRecommendations === 'string'
+            const restoredSummary: SummaryFormState | null = typeof form?.generalConclusion === 'string' && typeof form.finalRecommendations === 'string'
                 && (status === 'borrador' || status === 'listo_para_revision' || status === 'aprobado')
                 ? { generalConclusion: form.generalConclusion, finalRecommendations: form.finalRecommendations, reportStatus: status }
-                : null);
-            setMetricDraft(typeof draft?.metricNotes === 'string' ? draft.metricNotes : null);
+                : null;
+            const restoredMetric = typeof draft?.metricNotes === 'string' ? draft.metricNotes : null;
+            trackedDraft.current = { scope: draftScope, stamp: draft?.updatedAt ?? null, summary: restoredSummary,
+                metric: restoredMetric, expected: draft?.expected, conflict: false };
+            setSummaryDraft(restoredSummary);
+            setMetricDraft(restoredMetric);
             setDraftExpected(draft?.expected);
+            setDraftReadErrorScope('');
             setRestoredDraftScope(draftScope);
+        }).catch(() => {
+            if (active) setDraftReadErrorScope(draftScope);
         });
         return () => { active = false; };
-    }, [accountId, draftScope, id]);
+    }, [accountId, draftReadAttempt, draftScope, id]);
 
     useEffect(() => {
         if (!id || !accountId || draftScope !== restoredDraftScope) return;
-        draftWrite.current = draftWrite.current.then(() => summaryDraft || metricDraft !== null
-            ? saveExecutionDraft(accountId, {
-                inspectionId: id, summaryForm: summaryDraft ? { ...summaryDraft } : undefined,
-                metricNotes: metricDraft, expected: draftExpected, updatedAt: new Date().toISOString(),
-            })
-            : clearExecutionDraft(accountId, id))
-            .catch(() => { toast.error('No se pudo guardar el borrador local. Guarda los cambios antes de salir.', { id: 'draft-storage' }); });
+        const tracked = trackedDraft.current;
+        if (!tracked || tracked.scope !== draftScope || tracked.conflict
+            || (tracked.summary === summaryDraft && tracked.metric === metricDraft && tracked.expected === draftExpected)) return;
+        Object.assign(tracked, { summary: summaryDraft, metric: metricDraft, expected: draftExpected });
+        draftWrite.current = draftWrite.current.then(async () => {
+            if (tracked.conflict) return;
+            const result = await writeExecutionDraft(accountId, id, tracked.stamp, summaryDraft || metricDraft !== null ? {
+                summaryForm: summaryDraft ? { ...summaryDraft } : undefined,
+                metricNotes: metricDraft, expected: draftExpected,
+            } : null);
+            if (result.saved) {
+                tracked.stamp = result.stamp;
+            } else {
+                tracked.conflict = true;
+                if (trackedDraft.current === tracked) toast.error('Otra pestaña cambió el borrador. Se conservó esa copia; pulsa Guardar para dejar tus cambios en la cola antes de salir.', { id: 'draft-storage', duration: 9000 });
+            }
+        }).catch(() => { toast.error('No se pudo guardar el borrador local. Guarda los cambios antes de salir.', { id: 'draft-storage' }); });
     }, [accountId, draftExpected, draftScope, id, metricDraft, restoredDraftScope, summaryDraft]);
 
     const prevIsOnlineRef = useRef(isOnline);
@@ -208,7 +244,8 @@ export const InspectionExecution = () => {
     const photos = sourcePhotos.map(photo => ({ ...photo, url: photoSource(photo) || '' }));
     const summary = execution?.summary ?? null;
     const inspection = execution?.inspection || null;
-    const totalSquareMeters = Number(parseDepartmentInspectionNotes(inspection?.notes).metadata?.squareMeters) || null;
+    const totalSquareMeters = parseDepartmentInspectionNotes(inspection?.notes).metadata?.squareMeters ?? null;
+    const historicalAreas = inspection?.status === 'finalizada' || inspection?.status === 'cancelada';
     const canApproveReport = canApproveInspectionReport(user || null);
     const pendingCompletion = queueItems.find(isCompletionItem);
     const canEditExecutionContent = draftScope === restoredDraftScope && !pendingCompletion && canManageExecutionContent(inspection, user || null);
@@ -219,6 +256,15 @@ export const InspectionExecution = () => {
         finalRecommendations: summary.finalRecommendations || '',
         reportStatus: summary.reportStatus,
     } : emptySummaryForm);
+    const savedReportTexts = {
+        generalConclusion: draftExpected?.generalConclusion === undefined ? summary?.generalConclusion : draftExpected.generalConclusion,
+        finalRecommendations: draftExpected?.finalRecommendations === undefined ? summary?.finalRecommendations : draftExpected.finalRecommendations,
+        metricNotes: draftExpected?.metricNotes === undefined ? summary?.metricNotes : draftExpected.metricNotes,
+    };
+    const reportDraftTexts = { generalConclusion: summaryForm.generalConclusion, finalRecommendations: summaryForm.finalRecommendations, metricNotes: metricDraft };
+    const tooLong = summaryTextFields.filter(field =>
+        (field === 'metricNotes' ? metricDraft !== null : Boolean(summaryDraft)) &&
+        reportTextState(reportTextFields[field].kind, reportDraftTexts[field], savedReportTexts[field]).invalid);
     const getEntitySyncState = useCallback((entityType: OfflineSyncItem['entityType'], entityId: string) => {
         const related = queueItems.find((item) => item.entityType === entityType && (
             ('clientId' in item && item.clientId === entityId)
@@ -287,12 +333,13 @@ export const InspectionExecution = () => {
         if (!id) return false;
 
         return withBusyAction('create-area', async () => {
+            const walls = isWallArea(form.name);
             const payload: CreateInspectionAreaDto = {
-                name: form.name.trim().toUpperCase(),
+                name: walls ? 'MUROS Y VANOS' : form.name.trim().toUpperCase(),
                 category: form.category.trim() || 'interior',
-                lengthM: form.lengthM ? Number(form.lengthM) : null,
-                widthM: form.widthM ? Number(form.widthM) : null,
-                measurementMode: form.measurementMode || undefined,
+                lengthM: !walls && form.lengthM ? Number(form.lengthM) : null,
+                widthM: !walls && form.widthM ? Number(form.widthM) : null,
+                measurementMode: walls ? 'automatico' : undefined,
                 ceilingHeightM: form.ceilingHeightM ? Number(form.ceilingHeightM) : null,
                 status: form.status,
                 notes: form.notes.trim() || undefined,
@@ -312,10 +359,12 @@ export const InspectionExecution = () => {
     const handleUpdateArea = async (areaId: string, form: AreaFormState, base: NonNullable<UpdateInspectionAreaDto['expected']>, initialM2: string) => {
         if (!id) return false;
         return withBusyAction(`update-area-${areaId}`, async () => {
+            const walls = isWallArea(base.name ?? '');
+            if (!walls && isWallArea(form.name)) throw new Error('El nombre Muros y vanos está reservado para el área automática.');
             const data = fieldsChanged(base, {
-                name: form.name.trim().toUpperCase(), category: form.category.trim() || 'interior',
-                ...(isWallArea(form.name) && form.measurementMode ? { measurementMode: form.measurementMode } : {}),
-                ...(form.measurementMode !== 'automatico' && (form.lengthM !== initialM2 || form.measurementMode === 'manual')
+                ...(walls ? {} : { name: form.name.trim().toUpperCase() }),
+                category: form.category.trim() || 'interior',
+                ...(!walls && form.lengthM !== initialM2
                     ? { lengthM: form.lengthM ? Number(form.lengthM) : null, widthM: form.lengthM ? 1 : null } : {}),
                 status: form.status, notes: form.notes.trim() || null,
             });
@@ -324,6 +373,7 @@ export const InspectionExecution = () => {
     };
 
     const handleDeleteArea = async (area: InspectionArea) => {
+        if (areas.find(item => isWallArea(item.name))?.id === area.id) return;
         if (observations.some(item => item.areaId === area.id) || sourcePhotos.some(photo => photo.areaId === area.id)) {
             toast.error('El área tiene fotos u observaciones. Revisa o mueve su contenido antes de eliminarla.');
             return;
@@ -358,7 +408,7 @@ export const InspectionExecution = () => {
     };
 
     const handleSaveMetric = async () => {
-        if (!id || metricDraft === null) return;
+        if (!id || metricDraft === null || tooLong.includes('metricNotes')) return;
         await withBusyAction('save-metric', async () => {
             await queueMutation({
                 inspectionId: id,
@@ -372,7 +422,7 @@ export const InspectionExecution = () => {
 
     const handleSaveSummary = async (event?: FormEvent<HTMLFormElement>) => {
         event?.preventDefault();
-        if (!id) return;
+        if (!id || tooLong.some(field => field !== 'metricNotes')) return;
 
         await withBusyAction('save-summary', async () => {
             await queueMutation({
@@ -469,11 +519,21 @@ export const InspectionExecution = () => {
         if (!id) return false;
         const drafts = await getInspectionDraftIssues(accountId, id);
         const blockers = drafts.map(recoveryFor);
-        const walls = areas.find(area => isWallArea(area.name));
-        const remainder = wallRemainder(totalSquareMeters, areas);
-        if (!walls || walls.calculatedAreaM2 == null || (walls.measurementMode !== 'manual' && remainder !== null && remainder < 0)) {
+        for (const field of tooLong) {
+            const { kind, label } = reportTextFields[field];
+            const { excess, limit } = reportTextState(kind, reportDraftTexts[field], savedReportTexts[field]);
+            blockers.push({ key: `report-text-${field}`, title: label,
+                hint: `Sobran ${excess} caracteres (máximo ${limit}). Tu borrador se conserva.`,
+                action: 'Corregir texto', open: () => setActiveModule(field === 'metricNotes' ? 'obs_metrica' : 'consideraciones') });
+        }
+        const workspace = await getExecutionWorkspace(accountId, id);
+        const latest = workspace.snapshot ? mergeExecutionWithQueue(workspace.snapshot.data, workspace.queue) : null;
+        const measurement = calculateWallMeasurement(latest
+            ? parseDepartmentInspectionNotes(latest.inspection?.notes).metadata?.squareMeters : totalSquareMeters,
+        latest?.areas ?? areas);
+        if (measurement.state !== 'ready') {
             blockers.push({ key: 'walls', title: 'Revisa Muros y vanos',
-                hint: remainder !== null && remainder < 0 ? 'Los ambientes superan el total del inmueble. Corrige las medidas o registra una medida manual.' : 'Registra la medida o usa el cálculo automático en Áreas.',
+                hint: wallMeasurementMessage(measurement),
                 action: 'Abrir Áreas', open: () => setActiveModule('areas') });
         }
         if (hasUnsavedPhotos(accountId, id)) blockers.unshift({
@@ -488,8 +548,7 @@ export const InspectionExecution = () => {
         });
         let requiredPhotos = sourcePhotos;
         if (!['edificio', 'plano'].every(type => requiredPhotos.some(photo => photo.type === type))) {
-            const workspace = await getExecutionWorkspace(accountId, id);
-            if (workspace.snapshot) requiredPhotos = mergeExecutionWithQueue(workspace.snapshot.data, workspace.queue).photos;
+            if (latest) requiredPhotos = latest.photos;
         }
         for (const [type, title] of [['edificio', 'Foto del edificio'], ['plano', 'Foto del plano']] as const) {
             if (requiredPhotos.some(photo => photo.type === type) || drafts.some(draft => draft.field === 'caption-' + type)) continue;
@@ -539,7 +598,7 @@ export const InspectionExecution = () => {
                         ...(metricDraft !== null ? { metricNotes: metricDraft.trim() || null } : {}),
                     },
                 });
-                toast.success('Cierre guardado. El PDF se preparará al sincronizar la inspección.');
+                toast.success('Cierre guardado. El PDF y la propuesta de conclusión se preparan al sincronizar.');
             });
         } catch {
             toast.error('No se pudo comprobar qué falta guardar. Reintenta antes de cerrar la inspección.');
@@ -653,6 +712,17 @@ export const InspectionExecution = () => {
     return (
         <div className="flex min-h-[calc(100vh-8rem)] flex-col pb-24 lg:pb-10">
             <ConfirmDialog />
+            {draftScope !== restoredDraftScope && canManageExecutionContent(inspection, user) && (
+                <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" role="status">
+                    {draftReadErrorScope === draftScope ? <>
+                        <span>No se pudieron abrir los borradores del teléfono. Reintenta antes de editar; no se han borrado.</span>
+                        <button type="button" className="btn btn-secondary" onClick={() => {
+                            setDraftReadErrorScope('');
+                            setDraftReadAttempt(attempt => attempt + 1);
+                        }}>Reintentar borradores</button>
+                    </> : <span>Recuperando los borradores del teléfono…</span>}
+                </div>
+            )}
             {completionBlockers.length > 0 && (
                 <section ref={completionPanel} tabIndex={-1} aria-labelledby="completion-blockers-title"
                     className="card mb-3 space-y-3 border border-amber-300 px-4 py-4 dark:border-amber-700">
@@ -709,8 +779,16 @@ export const InspectionExecution = () => {
                         </div>
                     )}
                     {queueItems.filter((item) => item.syncStatus === 'failed').map((item) => (
-                        <div key={item.id} className="flex items-center justify-between gap-3">
+                        <div key={item.id} className="space-y-2">
                             <span className="text-red-700 dark:text-red-300">{item.errorMessage || 'Cambio pendiente de reintento'}</span>
+                            <div>
+                                <PendingReportTextCorrection key={item.updatedAt} accountId={accountId} item={item} disabled={isSyncing}
+                                    onCorrected={() => {
+                                        void loadExecution(false, true);
+                                        void refreshPendingCount();
+                                        if (isOnline) void syncNow();
+                                    }} />
+                            </div>
                             {!isCompletionItem(item) && (
                                 <div className="flex flex-wrap gap-2">
                                     <OfflineConflictControl accountId={accountId} item={item} />
@@ -753,6 +831,9 @@ export const InspectionExecution = () => {
                         accountId={accountId} inspectionId={id}
                         areas={areas}
                         totalSquareMeters={totalSquareMeters}
+                        historical={historicalAreas}
+                        registeredTotal={summary?.totalAreaM2}
+                        onReviewDeclaredArea={id ? () => navigate(`/inspections/${id}#area-declarada`) : undefined}
                         busyAction={busyAction}
                         canEdit={canEditExecutionContent}
                         getEntitySyncState={getEntitySyncState}
@@ -763,7 +844,11 @@ export const InspectionExecution = () => {
                     />
                     <ModuleObsMetrica
                         areas={areas}
+                        totalSquareMeters={totalSquareMeters}
+                        historical={historicalAreas}
+                        registeredTotal={summary?.totalAreaM2}
                         metricNotes={metricDraft ?? summary?.metricNotes ?? ''}
+                        savedMetricNotes={savedReportTexts.metricNotes}
                         hasUnsavedChanges={metricDraft !== null}
                         canEdit={canEditExecutionContent}
                         onChange={(value) => {
@@ -788,6 +873,8 @@ export const InspectionExecution = () => {
                     />
                     <ModuleConsideraciones
                         summaryForm={summaryForm}
+                        savedConclusion={savedReportTexts.generalConclusion}
+                        savedRecommendations={savedReportTexts.finalRecommendations}
                         busyAction={busyAction}
                         canEdit={canEditExecutionContent}
                         onSummaryChange={(update) => {

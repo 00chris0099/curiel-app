@@ -3,6 +3,7 @@ const { prisma } = require('../lib/databases');
 const { uploadToCloudinary, cloudinary } = require('../utils/cloudinary');
 const { AppError } = require('../middlewares/errorHandler');
 const { readOriginal, storeOriginal } = require('./inspectionPhotoOriginal');
+const { photoFields, assertReportTextLimits } = require('../utils/reportTextLimits');
 
 const hash = (value) => createHash('sha256').update(value).digest('hex');
 
@@ -52,6 +53,7 @@ async function persistInspectionPhoto(data, file, save = (record) => prisma.medi
     };
     const existing = await findExisting();
     if (existing) return confirmExisting(existing);
+    assertReportTextLimits(photoFields, data);
     if (original) await storeOriginal(inspectionId, original);
 
     let { url } = data;

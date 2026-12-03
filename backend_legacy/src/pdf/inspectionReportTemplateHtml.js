@@ -1,11 +1,15 @@
 const fs = require('fs');
 const path = require('path');
 const { copyLabel, copySourceNote } = require('./reportReissueLabel');
+const { paginateFindingDetails, conclusionPages } = require('./inspectionEvidenceLayout');
+const { highlightText } = require('./inspectionConclusions');
 
 const HTML_LAYOUT_ID = 'plantilla-informe-3x2';
 const DEPAINSPECT_LAYOUT_V1 = 'plantilla-informe-3x2-depainspect-v1';
-const DEPAINSPECT_LAYOUT_ID = 'plantilla-informe-3x2-depainspect-v2';
-const isDepaInspectLayout = (layout) => [DEPAINSPECT_LAYOUT_V1, DEPAINSPECT_LAYOUT_ID].includes(layout);
+const DEPAINSPECT_LAYOUT_V2 = 'plantilla-informe-3x2-depainspect-v2';
+const DEPAINSPECT_LAYOUT_V3 = 'plantilla-informe-3x2-depainspect-v3';
+const DEPAINSPECT_LAYOUT_ID = 'plantilla-informe-3x2-depainspect-v4';
+const isDepaInspectLayout = (layout) => [DEPAINSPECT_LAYOUT_V1, DEPAINSPECT_LAYOUT_V2, DEPAINSPECT_LAYOUT_V3, DEPAINSPECT_LAYOUT_ID].includes(layout);
 const DEPAINSPECT_NAME = 'DEPAINSPECT';
 const html = fs.readFileSync(path.join(__dirname, 'plantilla_informe.html'), 'utf8');
 const CONTACT = '983 893 067 · info@tudepacheck.com';
@@ -59,7 +63,7 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
     const { inspection, areas, summary, inspectorSignature, adminSignature, reissue } = report;
     const { buildingPhoto, planPhoto, sections, totalArea, inspectorName, inspectorRole, capValue,
         district, province, address, buildingName, apartmentNumber, serviceType, complianceText,
-        allRecommendations, brandName, isDepaInspect } = model;
+        allRecommendations, brandName, isDepaInspect, metricLayout } = model;
     const pages = [];
     const photo = (item, label, width) => `<div class="ph">${item?.url
         ? image(item.url, label, null, width)
@@ -100,7 +104,7 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
     page('cover', tagline, `<h1 class="ttl">INFORME DE INSPECCIÓN</h1><p>${e(project.length > 125 ? 'Ver información general (continuación).' : project)}</p>
         ${reissue ? `<p class="copy-notice">${e(copySourceNote(reissue))}</p>` : ''}
         <h2>Información general</h2>${details(briefInfo)}
-        <figure class="cover-image"><h2>Ubicación del inmueble</h2>${photo(buildingPhoto, 'Foto del edificio', 1000)}
+        <figure class="cover-image"><h2${metricLayout ? ' class="facade-title"' : ''}>${metricLayout ? 'FACHADA DE EDIFICIO' : 'Ubicación del inmueble'}</h2>${photo(buildingPhoto, 'Foto del edificio', 1000)}
             ${inline(buildingPhoto?.caption).length <= 160 ? note(buildingPhoto?.caption) : ''}</figure>
         <p class="image-note">Inspección registrada: ${e(formatDateTime(report.generatedAt))}</p>`);
     if (project.length > 125) longInfo.unshift(['Proyecto', inspection.projectName]);
@@ -109,7 +113,7 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
         ...(inline(buildingPhoto?.caption).length > 160 ? [`Foto del edificio: ${buildingPhoto.caption}`] : []),
     ].join('\n\n'));
 
-    const measured = chunk(areas, 18);
+    const measured = metricLayout?.pages || chunk(areas, 18);
     if (!measured.length) measured.push([]);
     const metricNotes = summary?.metricNotes;
     const metricNotesInline = inline(metricNotes).length <= 280 && (metricNotes?.split('\n').length || 0) <= 4;
@@ -119,19 +123,53 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
             ${entries.map((area) => `<tr><td>${e(inline(area.name).length > 60 ? `Ambiente ${areas.indexOf(area) + 1} (ver nota)` : area.name)}</td><td>${e(formatMetric(area.calculatedAreaM2))}</td></tr>`).join('')}
             ${index === measured.length - 1 ? `<tr class="tot"><td>TOTAL</td><td>${e(formatMetric(totalArea))}</td></tr>` : ''}</tbody></table>
             ${index ? '' : `<figure class="plan"><h3>Plano del inmueble</h3>${photo(planPhoto, 'Plano del inmueble', 1000)}
-                ${inline(planPhoto?.caption).length <= 160 ? note(planPhoto?.caption) : ''}</figure>`}</div>
-            ${index ? '' : `<p class="note">${e(complianceText)}</p>${metricNotesInline && metricNotes ? `<p class="prose">${e(metricNotes)}</p>` : ''}`}`);
+                ${metricLayout ? note(metricLayout.caption) : inline(planPhoto?.caption).length <= 160 ? note(planPhoto?.caption) : ''}</figure>`}</div>
+            ${index ? '' : `<p class="note">${e(complianceText)}</p>${metricLayout
+                ? metricLayout.initial ? `<div class="wall-notes"><h3>Observaciones de muros y vanos</h3><p class="prose">${e(metricLayout.initial)}</p></div>` : ''
+                : metricNotesInline && metricNotes ? `<p class="prose">${e(metricNotes)}</p>` : ''}`}`);
     });
-    const notes = [
+    for (const part of metricLayout?.continued || []) {
+        page('metric', tagline, `<h2>Inspección métrica (continuación)</h2><h3>Observaciones de muros y vanos (continuación)</h3><p class="prose">${e(part)}</p>`);
+    }
+    const notes = (metricLayout?.extra || [
         ...areas.flatMap((area, index) => inline(area.name).length > 60 ? [`Ambiente ${index + 1}: ${area.name}`] : []),
         ...(inline(planPhoto?.caption).length > 160 ? [`Plano: ${planPhoto.caption}`] : []),
         metricNotesInline ? '' : metricNotes,
-    ].filter(Boolean).join('\n\n');
+    ]).filter(Boolean).join('\n\n');
     prose('continuation', tagline, 'Notas de la inspección métrica', notes);
 
     const counts = { grave: 0, media: 0, baja: 0, info_: 0 };
-    for (const section of sections) {
-        const prioritize = report.layoutVersion === DEPAINSPECT_LAYOUT_ID;
+    if (model.evidence) {
+        const badge = ([label, css]) => `<span class="bg ${css}">${e(label)}</span>`;
+        const caption = (card) => `${badge(card.badge)} <strong>${e(card.number)}.</strong> ${e(card.text)}
+            ${card.target ? `<a class="evidence-ref" href="#${e(card.target)}">${card.reference.startsWith('Hallazgo ') ? 'Ver observación ' + e(card.number) : 'Ver ' + e(card.reference.toLowerCase())}</a>` : ''}`;
+        for (const section of model.evidence.sections) {
+            const { title, hero, galleries, detail, observationNotes } = section;
+            if (hero) page('hero', title, `<h2>${e(title)}</h2><figure class="principal-v3"${hero.anchor ? ` id="${e(hero.anchor)}"` : ''}>
+                ${photo(hero.item, 'Foto principal del área', 1200)}
+                <figcaption class="image-note">${caption(hero)}</figcaption>
+            </figure>`);
+            paginateFindingDetails(observationNotes).forEach((entries, index) => {
+                page('observation-sheet', title, `<h2>Observaciones${index ? ' (continuación)' : ''}</h2>
+                    ${entries.map(entry => `<article class="finding-block"${entry.continued ? '' : ` id="${e(entry.id)}"`}>
+                    <h3>${e(entry.label)}${entry.continued ? ' (continuación)' : ''} ${badge(entry.badge)}</h3>
+                    <p class="prose">${e(entry.text)}</p></article>`).join('')}`);
+            });
+            for (const gallery of galleries) {
+                page('gallery', title, `<div class="grid">${gallery.map(card => `
+                    <figure class="ob"${card.anchor ? ` id="${e(card.anchor)}"` : ''}>
+                        ${photo(card.item, card.reference || `Foto ${card.number} del ambiente`, 800)}
+                        <figcaption>${caption(card)}</figcaption>
+                    </figure>`).join('')}</div>`);
+            }
+            for (const entry of detail) {
+                if (entry.finding) counts[entry.badge[1]]++;
+            }
+        }
+    } else for (const section of sections) {
+        // Selección explícita de maquetas históricas. Las versiones vigentes
+        // renderizan toda la evidencia en Observaciones, dentro de cada área.
+        const prioritize = report.layoutVersion === DEPAINSPECT_LAYOUT_V2;
         const observations = prioritize
             ? [...section.observations].sort((a, b) => (priority[a.severity] ?? 4) - (priority[b.severity] ?? 4))
             : section.observations;
@@ -194,13 +232,37 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
         prose('continuation', title, 'Detalle de los hallazgos', extra.join('\n\n'));
     }
 
+    if (model.conclusions) {
+        const { status, counts: totals, groups, limitation, conclusion, complementary } = model.conclusions;
+        const badge = ([label, css]) => `<span class="bg ${css}">${e(label)}</span>`;
+        const distribution = [['Grave', 'grave'], ['Media', 'media'], ['Baja', 'baja'], ['Informativa', 'info_']]
+            .map(([label, key]) => `<span>${badge([label, key])} ${totals[key]}</span>`).join('');
+        const overview = `<div class="conclusions-overview"><h3>Estado del inmueble ${badge(status)}</h3>
+            <div class="sum"><strong>Observaciones:</strong>${distribution}</div>
+            ${groups.map(group => `<div class="conclusions-group"><strong>${e(group.name)}</strong>${badge(group.status)}
+                <small>${group.references.slice(0, 3).map(ref => `<a href="#${e(ref.target)}">${e(ref.label)}</a>`).join(', ')}
+                    ${group.references.length > 3 ? ` · ${group.references.length - 3} más en Observaciones` : ''}</small></div>`).join('')}</div>`;
+        const synthesis = groups.flatMap(group => group.highlights.length
+            ? [`${group.name}\n${group.highlights.map(highlightText).join('\n')}`] : []);
+        const parts = conclusionPages([limitation, ...synthesis, `Conclusión general: ${conclusion}`, ...complementary], groups.length);
+        parts.forEach((part, index) => page('closing-v3', tagline, `<h2>Conclusiones${index ? ' (continuación)' : ''}</h2>
+            ${index ? '' : overview}<p class="prose">${e(part)}</p>`));
+        const signatureImages = [[inspectorSignature?.signatureUrl, 'Firma del inspector'], [adminSignature?.url, 'Firma del administrador']]
+            .filter(([url]) => url);
+        page('signatures-v3', tagline, `<h2>Informe de inspección</h2><h3>Información general</h3>
+            ${details(briefInfo.filter(([label]) => ['Cliente', 'Dirección', 'Distrito', 'Provincia', 'Edificio', 'Fecha de inspección', 'Inmueble'].includes(label)))}
+            ${reissue ? `<p class="copy-notice">${e(copySourceNote(reissue))}</p>`
+                : signatureImages.length ? `<h3>Informe realizado e inspeccionado por</h3><div class="signatures-images">
+                ${signatureImages.map(([url, label]) => photo({ url }, label, 480)).join('')}</div>` : ''}`);
+    } else {
     const totals = [['Grave', 'grave'], ['Media', 'media'], ['Baja', 'baja'], ['Informativa', 'info_']]
         .map(([label, key]) => `<span><span class="bg ${key}">${label}</span> ${counts[key]}</span>`).join('');
     const conclusion = summary?.generalConclusion || 'Sin conclusión general registrada.';
     const conclusionParts = proseChunks(conclusion);
-    const recommendations = allRecommendations.length
-        ? allRecommendations.map((item, index) => `${index + 1}. ${item}`).join('\n\n')
-        : 'No se generaron recomendaciones automáticas.';
+    const finalRecommendations = model.evidence ? model.evidence.closingRecommendations(allRecommendations) : allRecommendations;
+    const recommendations = finalRecommendations.length
+        ? finalRecommendations.map((item, index) => `${index + 1}. ${item}`).join('\n\n')
+        : allRecommendations.length && model.evidence ? 'Consulta las recomendaciones en el detalle de cada hallazgo.' : 'No se generaron recomendaciones automáticas.';
     const inlineRecommendations = conclusionParts.length === 1 && proseChunks(conclusion + '\n\n' + recommendations).length === 1;
     page('closing', tagline, `<h2>Conclusiones</h2><div class="sum">${totals}</div><p class="prose">${e(conclusionParts[0])}</p>
         ${inlineRecommendations ? `<h3>Recomendaciones</h3><p class="prose">${e(recommendations)}</p>` : ''}`);
@@ -215,6 +277,7 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
         ${reissue ? `<h3>Inspector registrado</h3><p>${e(inspectorName)} · ${e(inspectorRole)}</p><p class="copy-notice">${e(copySourceNote(reissue))}</p>` : `<h3>Informe realizado e inspeccionado por</h3><div class="sig">
         ${signature(inspectorSignature?.signatureUrl, 'Firma del inspector', inspectorName, inspectorRole, inspectorRole === 'arquitecto' ? capValue || 'No registrado' : null)}
         ${signature(adminSignature?.url, 'Firma del administrador', 'Administrador', brandName)}</div>`}`);
+    }
     // Declare the logo once instead of repeating the same data URL on every page.
     const cssUrl = brandImage?.replace(/["\\<>\r\n\f]/g, character => '\\' + character.charCodeAt(0).toString(16) + ' ');
     const tokens = {
@@ -225,4 +288,4 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
     return html.replace(/@@(TITLE|IMAGE_ORIGINS|PAGES|BRAND_STYLE|BRAND_ATTRIBUTE)@@/g, (_, key) => tokens[key]);
 }
 
-module.exports = { buildAttachedInspectionHtml, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V1, isDepaInspectLayout, DEPAINSPECT_NAME };
+module.exports = { buildAttachedInspectionHtml, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V1, DEPAINSPECT_LAYOUT_V2, DEPAINSPECT_LAYOUT_V3, isDepaInspectLayout, DEPAINSPECT_NAME };

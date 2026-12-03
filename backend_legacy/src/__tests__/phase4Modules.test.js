@@ -5,8 +5,12 @@ const bcrypt = require('bcryptjs');
 const config = require('../config');
 const { prisma, connectAll, disconnectAll } = require('../lib/databases');
 const { sendEmail } = require('../services/emailService');
+const { processNotificationEmails } = require('../services/notificationEmailQueue');
 
-jest.mock('../services/emailService', () => ({ sendEmail: jest.fn().mockResolvedValue({ success: true }) }));
+jest.mock('../services/emailService', () => ({
+    ...jest.requireActual('../services/emailService'),
+    sendEmail: jest.fn().mockResolvedValue({ success: true })
+}));
 
 const api = '/api/v1';
 let app;
@@ -31,6 +35,7 @@ afterAll(async () => {
     const ids = [first?.id, second?.id].filter(Boolean);
     if (ids.length) {
         await prisma.notificaciones.notification.deleteMany({ where: { userId: { in: ids } } });
+        await prisma.notificaciones.notificationPreference.deleteMany({ where: { userId: { in: ids } } });
         await prisma.notificaciones.pushToken.deleteMany({ where: { userId: { in: ids } } });
         await prisma.auth.passwordResetToken.deleteMany({ where: { userId: { in: ids } } });
         await prisma.auth.refreshToken.deleteMany({ where: { userId: { in: ids } } });
@@ -65,6 +70,25 @@ test('solo se desactiva el push token de la propia cuenta', async () => {
     expect((await prisma.notificaciones.pushToken.findUnique({ where: { token } })).isActive).toBe(true);
     await request(app).delete(`${api}/notifications/push-token`).set('Authorization', bearer(first)).send({ token }).expect(200);
     expect((await prisma.notificaciones.pushToken.findUnique({ where: { token } })).isActive).toBe(false);
+});
+
+test('un rechazo de credenciales pospone una notificación sin gastar su último intento', async () => {
+    await prisma.notificaciones.notificationPreference.upsert({
+        where: { userId: first.id }, create: { userId: first.id, emailEnabled: true }, update: { emailEnabled: true },
+    });
+    const now = new Date();
+    const job = await prisma.notificaciones.notification.create({ data: {
+        userId: first.id, type: 'test', title: 'Correo ficticio', message: 'No se envía por Internet',
+        emailAttempts: 7, emailNextAttempt: now,
+    } });
+    sendEmail.mockResolvedValueOnce({ success: false, code: 'SMTP_AUTH_FAILED' });
+    await processNotificationEmails(now);
+    const stored = await prisma.notificaciones.notification.findUnique({ where: { id: job.id } });
+    expect(stored.emailAttempts).toBe(7);
+    expect(stored.sentAt).toBeNull();
+    expect(stored.emailNextAttempt.getTime() - now.getTime()).toBeGreaterThanOrEqual(30 * 60_000);
+    await processNotificationEmails(stored.emailNextAttempt);
+    expect((await prisma.notificaciones.notification.findUnique({ where: { id: job.id } })).sentAt).not.toBeNull();
 });
 
 test('el enlace de recuperación solo cambia la contraseña una vez y revoca tokens previos', async () => {

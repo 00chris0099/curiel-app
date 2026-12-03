@@ -55,4 +55,38 @@ async function sampleReport(observationCount = 2) {
     };
 }
 
-module.exports = { sampleReport };
+async function detailedReportFixture() {
+    const { DEPAINSPECT_LAYOUT_ID } = require('../../pdf/inspectionReportTemplateHtml');
+    const report = await sampleReport(8);
+    report.layoutVersion = DEPAINSPECT_LAYOUT_ID;
+    report.inspection.projectName = 'Departamento 804, Los Cedros';
+    const severities = ['alta', 'critica', 'media', 'leve', 'media', 'leve', 'media', 'leve'];
+    const descriptions = [
+        'Las juntas entre los cerámicos presentan aberturas. Se requiere sellarlas con fragua para proteger la zona de ingreso.',
+        'Se observa humedad junto a la conexión de agua fría. Revisar la unión del tubo y realizar una prueba de estanqueidad.',
+        'El sumidero presenta residuos. Limpiar y renovar el sello de agua.',
+        'La superficie presenta fisuras. Resanar y pintar la zona afectada.',
+        'Se observan marcas en el encuentro del muro con el cielo raso.',
+        'El marco de la puerta presenta una separación en la esquina inferior.',
+        'La tapa del registro requiere ajuste para quedar al nivel del piso.',
+        'La pintura del dintel presenta falta de uniformidad.',
+    ];
+    const long = ['Inicio del hallazgo histórico', 'W'.repeat(185), ...Array.from({ length: 43 }, (_, i) =>
+        `Punto ${i + 1}: verificamos el borde del vano, la unión de los materiales y la condición de la superficie.`), 'FIN DEL HALLAZGO HISTÓRICO'].join('\n');
+    const evidence = await Promise.all(report.observations.map((obs, i) => sampleImage(i + 11, { portrait: i !== 4 })));
+    report.photos = [...report.photos.slice(0, 2), ...report.observations.map((obs, i) => ({
+        id: `foto-galeria-${i}`, type: 'observacion', url: evidence[i], observationId: obs.id,
+        isMain: i === 0, caption: i === 0 ? descriptions[0] : i === 1 ? 'Vista del desnivel junto a la conexión. Nota única de la foto.' : '',
+    }))];
+    report.observations.forEach((obs, i) => {
+        obs.severity = severities[i];
+        obs.description = i === 1 ? long : descriptions[i];
+        obs.title = i === 1 ? 'Humedad junto a la conexión' : Array.from(obs.description).slice(0, 76).join('');
+        obs.recommendation = i === 0 ? 'Revisar el sellado antes de pintar.' : '';
+        obs.metricValue = i === 1 ? 3.25 : null;
+    });
+    report.summary.finalRecommendations += '\nProgramar la revisión de entrega.';
+    return report;
+}
+
+module.exports = { sampleReport, detailedReportFixture };

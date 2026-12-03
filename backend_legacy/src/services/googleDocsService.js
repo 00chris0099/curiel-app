@@ -1,9 +1,9 @@
-const { google } = require('googleapis');
 const { Readable } = require('stream');
 const { createOAuthClient } = require('./googleOAuthService');
 
 async function downloadAndSaveToDrive(pdfBuffer, filename, userTokens) {
     const auth = createOAuthClient();
+    const { google } = require('googleapis');
     auth.setCredentials({
         access_token: userTokens.accessToken,
         expiry_date: userTokens.expiryDate,

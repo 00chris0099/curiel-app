@@ -5,7 +5,11 @@ const { persistInspectionPhoto } = require('./inspectionPhotoStorage');
 const { originalPath } = require('./inspectionPhotoOriginal');
 const notificationService = require('./notificationService');
 const { scheduleReportPreparation, wakeReportPreparation } = require('./reportPreparation');
+const { readEvidence, scheduleConclusionDraft, wakeConclusionDrafts } = require('./inspectionConclusionService');
 const logger = require('../utils/logger');
+const { isWallArea, calculateWallMeasurement, declaredSquareMeters, metricCents } = require('../utils/wallMeasurements');
+const { observationFields: observationText, photoFields: photoText, summaryFields: summaryText,
+    assertReportTextLimits, reportTextIssues, normalizeReportText } = require('../utils/reportTextLimits');
 
 const defaultAreas = [
     { name: 'BALCÓN', category: 'exterior' },
@@ -30,7 +34,7 @@ class InspectionExecutionService {
         const [areas, observations, photos, summary] = await Promise.all([
             prisma.inspecciones.inspectionArea.findMany({
                 where: { inspectionId },
-                orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }]
+                orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }]
             }),
             prisma.inspecciones.inspectionObservation.findMany({
                 where: { inspectionId },
@@ -43,13 +47,16 @@ class InspectionExecutionService {
             prisma.inspecciones.inspectionSummary.findUnique({ where: { inspectionId } })
         ]);
 
+        const active = !['finalizada', 'cancelada'].includes(inspection.status);
+        const effectiveAreas = active ? this._applyWallMeasurement(areas, declaredSquareMeters(inspection.notes)) : areas;
+        const stats = this._buildExecutionStats(summary, effectiveAreas, observations, photos, active ? declaredSquareMeters(inspection.notes) : undefined);
         return {
             inspection,
-            areas: areas.map(area => this._serializeArea(area)),
+            areas: effectiveAreas.map(area => this._serializeArea(area)),
             observations: observations.map(obs => this._serializeObservation(obs)),
             photos: photos.map(photo => this._serializePhoto(photo)),
-            summary: this._serializeSummary(summary),
-            stats: this._buildExecutionStats(summary, areas, observations, photos)
+            summary: active && summary ? { ...this._serializeSummary(summary), totalAreaM2: stats.totalAreaM2 } : this._serializeSummary(summary),
+            stats
         };
     }
 
@@ -60,13 +67,14 @@ class InspectionExecutionService {
                 select: { name: true, sortOrder: true }
             });
 
-            const existingNames = new Set(existingAreas.map(a => String(a.name || '').trim().toUpperCase()));
+            const existingNames = new Set(existingAreas.map(a => isWallArea(a.name) ? 'MUROS Y VANOS' : this._normalizeAreaName(a.name)));
             const maxSortOrder = existingAreas.reduce((max, a) => Math.max(max, a.sortOrder || 0), 0);
             const areasToCreate = defaultAreas
                 .filter(a => !existingNames.has(String(a.name || '').trim().toUpperCase()))
                 .map((a, index) => ({
                     inspectionId,
                     name: a.name,
+                    ...(isWallArea(a.name) ? { measurementMode: 'automatico' } : {}),
                     category: a.category,
                     status: 'pendiente',
                     sortOrder: maxSortOrder + index + 1,
@@ -95,12 +103,10 @@ class InspectionExecutionService {
             });
 
             const syncKey = areaData.syncKey;
-            const name = this._normalizeAreaName(areaData.name);
-            const measurementMode = name === 'MUROS Y VANOS' ? areaData.measurementMode : null;
-            if (measurementMode === 'manual' && this._calculateArea(areaData.lengthM, areaData.widthM) == null) {
-                throw new AppError('Ingresa la medida manual de Muros y vanos.', 422, 'WALL_MEASUREMENT_REQUIRED');
-            }
-            const existingDefault = syncKey === `default:${name}`
+            const walls = isWallArea(areaData.name);
+            const name = walls ? 'MUROS Y VANOS' : this._normalizeAreaName(areaData.name);
+            const existingDefault = walls ? (await this._orderedAreas(tx, inspectionId)).find(area => isWallArea(area.name))
+                : syncKey === `default:${name}`
                 ? await tx.inspectionArea.findFirst({ where: { inspectionId, name: { equals: name, mode: 'insensitive' } } })
                 : null;
             const area = existingDefault || await this._createOnce(tx.inspectionArea, {
@@ -108,11 +114,11 @@ class InspectionExecutionService {
                 syncKey,
                 name,
                 category: areaData.category,
-                lengthM: this._toNullableDecimal(areaData.lengthM),
-                widthM: this._toNullableDecimal(areaData.widthM),
-                measurementMode,
+                lengthM: walls ? null : this._toNullableDecimal(areaData.lengthM),
+                widthM: walls ? null : this._toNullableDecimal(areaData.widthM),
+                measurementMode: walls ? 'automatico' : null,
                 ceilingHeightM: this._toNullableDecimal(areaData.ceilingHeightM),
-                calculatedAreaM2: this._calculateArea(areaData.lengthM, areaData.widthM),
+                calculatedAreaM2: walls ? null : this._calculateArea(areaData.lengthM, areaData.widthM),
                 notes: this._toNullableText(areaData.notes),
                 status: areaData.status || 'pendiente',
                 sortOrder: areaData.sortOrder ?? ((maxResult._max.sortOrder || 0) + 1)
@@ -130,40 +136,29 @@ class InspectionExecutionService {
     async updateArea(inspectionId, areaId, areaData, userId, userRole, isMasterAdmin = false) {
         return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
             const current = await this._getAreaOrThrow(areaId, inspectionId, tx);
+            const walls = isWallArea(current.name);
+            if (areaData.name !== undefined && isWallArea(areaData.name) !== walls) {
+                throw new AppError('El nombre Muros y vanos está reservado para el área automática.', 422, 'WALL_AREA_RESERVED');
+            }
 
             const data = {};
-            if (areaData.name !== undefined) data.name = this._normalizeAreaName(areaData.name);
+            if (areaData.name !== undefined && !walls) data.name = this._normalizeAreaName(areaData.name);
             if (areaData.category !== undefined) data.category = areaData.category;
-            if (areaData.lengthM !== undefined) data.lengthM = this._toNullableDecimal(areaData.lengthM);
-            if (areaData.widthM !== undefined) data.widthM = this._toNullableDecimal(areaData.widthM);
+            if (!walls && areaData.lengthM !== undefined) data.lengthM = this._toNullableDecimal(areaData.lengthM);
+            if (!walls && areaData.widthM !== undefined) data.widthM = this._toNullableDecimal(areaData.widthM);
             if (areaData.ceilingHeightM !== undefined) data.ceilingHeightM = this._toNullableDecimal(areaData.ceilingHeightM);
             if (areaData.notes !== undefined) data.notes = this._toNullableText(areaData.notes);
             if (areaData.status !== undefined) data.status = areaData.status;
-            if (areaData.sortOrder !== undefined) data.sortOrder = areaData.sortOrder;
-            if (data.name !== undefined || areaData.measurementMode !== undefined) {
-                const isWalls = (data.name ?? current.name).trim().toUpperCase() === 'MUROS Y VANOS';
-                data.measurementMode = isWalls ? areaData.measurementMode ?? current.measurementMode : null;
-            }
-
-            const expected = areaData.expected && { ...areaData.expected };
-            if (expected && current.measurementMode !== 'manual' && data.measurementMode === 'manual') {
-                // Automatic dimensions can legitimately change while a manual draft is being edited.
-                delete expected.lengthM;
-                delete expected.widthM;
-            }
-            this._assertExpectedEdit(current, expected, data, 'El área');
+            if (!walls && areaData.sortOrder !== undefined) data.sortOrder = areaData.sortOrder;
+            // Old offline clients may still send manual dimensions. Ignore only those fields, not other edits.
+            this._assertExpectedEdit(current, areaData.expected, data, 'El área');
             if (data.lengthM !== undefined || data.widthM !== undefined) {
                 data.calculatedAreaM2 = this._calculateArea(
                     data.lengthM !== undefined ? data.lengthM : current.lengthM,
                     data.widthM !== undefined ? data.widthM : current.widthM
                 );
             }
-            if ((data.measurementMode === undefined ? current.measurementMode : data.measurementMode) === 'manual' &&
-                (data.calculatedAreaM2 !== undefined ? data.calculatedAreaM2 : current.calculatedAreaM2) == null) {
-                throw new AppError('Ingresa la medida manual de Muros y vanos.', 422, 'WALL_MEASUREMENT_REQUIRED');
-            }
-
-            const area = await tx.inspectionArea.update({
+            if (Object.keys(data).length) await tx.inspectionArea.update({
                 where: { id: areaId },
                 data
             });
@@ -171,7 +166,7 @@ class InspectionExecutionService {
             const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
 
             return {
-                area: this._serializeArea(await this._getAreaOrThrow(area.id, inspectionId, tx)),
+                area: this._serializeArea(await this._getAreaOrThrow(areaId, inspectionId, tx)),
                 summary: this._serializeSummary(summary)
             };
         });
@@ -179,7 +174,11 @@ class InspectionExecutionService {
 
     async deleteArea(inspectionId, areaId, userId, userRole, isMasterAdmin = false, expectedUpdatedAt) {
         return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
-            assertExecutionRevision(await this._getAreaOrThrow(areaId, inspectionId, tx), expectedUpdatedAt);
+            const current = await this._getAreaOrThrow(areaId, inspectionId, tx);
+            if (isWallArea(current.name) && (await this._orderedAreas(tx, inspectionId)).find(area => isWallArea(area.name))?.id === current.id) {
+                throw new AppError('Muros y vanos se calcula automáticamente y no se puede eliminar.', 422, 'WALL_AREA_RESERVED');
+            }
+            assertExecutionRevision(current, expectedUpdatedAt);
 
             const [observationCount, photoCount] = await Promise.all([
                 tx.inspectionObservation.count({ where: { areaId, inspectionId } }),
@@ -203,6 +202,12 @@ class InspectionExecutionService {
     async createObservation(inspectionId, observationData, userId, userRole, isMasterAdmin = false) {
         return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
             await this._getAreaOrThrow(observationData.areaId, inspectionId, tx);
+            // A previously accepted sync key remains replayable after limits change.
+            const accepted = observationData.syncKey && reportTextIssues(observationText, observationData).length
+                ? await tx.inspectionObservation.findUnique({ where: {
+                    inspectionId_syncKey: { inspectionId, syncKey: observationData.syncKey }
+                } }) : null;
+            assertReportTextLimits(observationText, observationData, accepted);
 
             const observation = await this._createOnce(tx.inspectionObservation, {
                 inspectionId,
@@ -247,6 +252,7 @@ class InspectionExecutionService {
             if (observationData.metricUnit !== undefined) data.metricUnit = this._toNullableText(observationData.metricUnit);
             if (observationData.status !== undefined) data.status = observationData.status;
 
+            assertReportTextLimits(observationText, data, current);
             this._assertExpectedEdit(current, observationData.expected, data, 'La observación');
             const observation = await tx.inspectionObservation.update({ where: { id: observationId }, data });
             if (data.areaId) {
@@ -382,6 +388,7 @@ class InspectionExecutionService {
             this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
             const photo = await tx.photo.findFirst({ where: { id: photoId, inspectionId } });
             if (!photo) throw new AppError('Foto no encontrada en esta inspección', 404, 'PHOTO_NOT_FOUND');
+            assertReportTextLimits(photoText, data, photo);
             this._assertExpectedEdit(photo, photoData.expected, data, 'La foto');
             if (data.isMain && photo.areaId) {
                 await this._unsetMainPhotosExcept(inspectionId, photo.areaId, photo.id, tx);
@@ -410,9 +417,10 @@ class InspectionExecutionService {
         return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
             const current = await this._refreshLockedSummary(tx, inspectionId, defaults);
             const data = {};
+            assertReportTextLimits(summaryText, summaryData, current);
             for (const key of ['generalConclusion', 'finalRecommendations', 'metricNotes', 'reportStatus']) {
                 if (summaryData[key] === undefined) continue;
-                const next = key === 'reportStatus' ? summaryData[key] : this._toNullableText(summaryData[key]);
+                const next = key === 'reportStatus' || summaryData[key] === current[key] ? summaryData[key] : this._toNullableText(summaryData[key]);
                 this._assertExpectedSummary(current, key, summaryData.expected?.[key], next);
                 data[key] = next;
             }
@@ -428,6 +436,7 @@ class InspectionExecutionService {
             if (!Object.hasOwn(expected, field)) continue;
             const base = expected[field];
             const normalize = (value) => {
+                if (Object.hasOwn(observationText, field) || Object.hasOwn(photoText, field)) return normalizeReportText(value);
                 if (value == null) return null;
                 if (typeof base === 'number' || typeof next === 'number') return Number(value);
                 if (value === '' && (base === null || next === null)) return null;
@@ -443,7 +452,8 @@ class InspectionExecutionService {
 
     _assertExpectedSummary(current, field, expected, next) {
         const previous = current?.[field] ?? null;
-        if (expected !== undefined && previous !== expected && previous !== next) {
+        const normalize = Object.hasOwn(summaryText, field) ? normalizeReportText : (value) => value;
+        if (expected !== undefined && normalize(previous) !== normalize(expected) && normalize(previous) !== normalize(next)) {
             throw new AppError('El resumen cambió en otro dispositivo. Revisa la versión actual antes de volver a guardar.', 409, 'EXECUTION_EDIT_CONFLICT');
         }
     }
@@ -458,8 +468,8 @@ class InspectionExecutionService {
     }
 
     async _refreshLockedSummary(tx, inspectionId, defaults) {
-        await this._recalculateMurosYVanosArea(inspectionId, tx);
-        return this._recalculateSummary(inspectionId, tx, defaults);
+        const measurement = await this._recalculateMurosYVanosArea(inspectionId, tx);
+        return this._recalculateSummary(inspectionId, tx, defaults, measurement);
     }
 
     async completeInspection(inspectionId, payload, userId, userRole, isMasterAdmin = false, statusChange) {
@@ -494,35 +504,23 @@ class InspectionExecutionService {
 
             await this.assertRequiredReportPhotos(inspectionId, tx);
 
-            if (await this._recalculateMurosYVanosArea(inspectionId, tx) === 'inconsistent') {
-                throw new AppError('Los ambientes superan el área total del inmueble. Revisa las medidas en Áreas o registra Muros y vanos manualmente.', 422, 'WALL_AREA_INCONSISTENT');
-            }
-            const areas = await tx.inspectionArea.findMany({
-                where: { inspectionId },
-                select: { id: true, name: true, calculatedAreaM2: true }
-            });
-            const muros = areas.find((area) => area.name.trim().toLowerCase() === 'muros y vanos');
-            const total = areas.reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0);
-            if (!muros || muros.calculatedAreaM2 === null || total <= 0) {
-                throw new AppError('Registra las medidas y el área Muros y vanos antes de finalizar', 400, 'MURS_Y_VANOS_REQUIRED');
-            }
+            const measurement = await this.confirmWallMeasurement(inspectionId, userId, tx);
 
             const storedSummary = await tx.inspectionSummary.findUnique({ where: { inspectionId } });
+            assertReportTextLimits(summaryText, payload, storedSummary);
+            const textFor = (key) => payload[key] === storedSummary?.[key] ? payload[key] : this._toNullableText(payload[key]);
             for (const key of ['generalConclusion', 'finalRecommendations', 'metricNotes']) {
-                if (payload[key] !== undefined) this._assertExpectedSummary(storedSummary, key, payload.expected?.[key], this._toNullableText(payload[key]));
+                if (payload[key] !== undefined) this._assertExpectedSummary(storedSummary, key, payload.expected?.[key], textFor(key));
             }
-            const generalConclusion = payload.generalConclusion === undefined
+            const recordedConclusion = payload.generalConclusion === undefined
                 ? storedSummary?.generalConclusion ?? (storedSummary ? null : defaults)
-                : this._toNullableText(payload.generalConclusion);
+                : textFor('generalConclusion');
             const finalRecommendations = payload.finalRecommendations === undefined
                 ? storedSummary?.finalRecommendations
-                : this._toNullableText(payload.finalRecommendations);
-            if (!generalConclusion && !finalRecommendations) {
-                throw new AppError('Completa la conclusión general o las recomendaciones finales antes de finalizar', 400, 'SUMMARY_REQUIRED');
-            }
-            const walls = this._toNumber(muros.calculatedAreaM2);
-            await this._upsertMurosObservation(inspectionId, muros.id, walls / total * 100, walls, total, userId, tx);
-            await this._recalculateSummary(inspectionId, tx, defaults);
+                : textFor('finalRecommendations');
+            const evidence = await readEvidence(tx, inspectionId);
+            const generalConclusion = recordedConclusion?.trim() ? recordedConclusion : evidence.general;
+            await this._recalculateSummary(inspectionId, tx, defaults, measurement);
 
             const canApprove = isMasterAdmin || ['admin', 'arquitecto'].includes(userRole);
             const requestedStatus = payload.reportStatus || storedSummary?.reportStatus;
@@ -531,7 +529,7 @@ class InspectionExecutionService {
                 data: {
                     generalConclusion,
                     finalRecommendations,
-                    ...(payload.metricNotes !== undefined ? { metricNotes: this._toNullableText(payload.metricNotes) } : {}),
+                    ...(payload.metricNotes !== undefined ? { metricNotes: textFor('metricNotes') } : {}),
                     reportStatus: canApprove && requestedStatus === 'aprobado' ? 'aprobado' : 'listo_para_revision'
                 }
             });
@@ -554,11 +552,13 @@ class InspectionExecutionService {
                 }
             });
             await scheduleReportPreparation(tx, inspectionId, history.id);
+            await scheduleConclusionDraft(tx, inspectionId, evidence);
             return { inspection, summary: this._serializeSummary(summary), history };
         });
 
         if (!result.repeated) {
             wakeReportPreparation();
+            wakeConclusionDrafts();
             try {
                 await notificationService.createAndNotifyForRoles(['admin', 'arquitecto', 'supervisor'], {
                     inspectionId,
@@ -635,44 +635,73 @@ class InspectionExecutionService {
         return observation;
     }
 
-    async _recalculateMurosYVanosArea(inspectionId, db = prisma.inspecciones) {
-        const inspection = await db.inspection.findUnique({ where: { id: inspectionId }, select: { notes: true } });
-        const match = inspection?.notes?.match(/\[department-inspection-meta\]([\s\S]*?)\[\/department-inspection-meta\]/);
-        if (!match) return;
-        let squareMeters;
-        try {
-            squareMeters = Number(JSON.parse(match[1]).squareMeters);
-        } catch {
-            return; // Historial sin metadatos válidos.
-        }
-        if (!Number.isFinite(squareMeters) || squareMeters <= 0) return;
-
-        const areas = await db.inspectionArea.findMany({
+    _orderedAreas(db, inspectionId) {
+        return db.inspectionArea.findMany({
             where: { inspectionId },
-            select: { id: true, name: true, calculatedAreaM2: true, measurementMode: true }
-        });
-        const muros = areas.find((area) => area.name.trim().toLowerCase() === 'muros y vanos');
-        if (!muros || muros.measurementMode === 'manual') return;
-        const otherArea = areas.filter((area) => area.id !== muros.id)
-            .reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0);
-        const difference = this._roundToTwo(squareMeters - otherArea);
-        if (difference < 0) return 'inconsistent';
-        if (muros.calculatedAreaM2 !== null && this._toNumber(muros.calculatedAreaM2) === difference) return;
-
-        await db.inspectionArea.update({
-            where: { id: muros.id },
-            data: { calculatedAreaM2: difference, lengthM: difference, widthM: 1 }
+            select: { id: true, name: true, category: true, sortOrder: true, calculatedAreaM2: true, lengthM: true, widthM: true, measurementMode: true },
+            orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }]
         });
     }
 
-    async _recalculateSummary(inspectionId, db, defaultConsideracion) {
+    _wallFields(measurement) {
+        const value = measurement.state === 'ready' ? measurement.difference : null;
+        return { calculatedAreaM2: value, lengthM: value, widthM: value === null ? null : 1, measurementMode: 'automatico' };
+    }
 
-        const [areas, observations] = await Promise.all([
-            db.inspectionArea.findMany({ where: { inspectionId }, select: { calculatedAreaM2: true } }),
-            db.inspectionObservation.findMany({ where: { inspectionId }, select: { severity: true } })
+    _applyWallMeasurement(areas, total) {
+        const fields = this._wallFields(calculateWallMeasurement(total, areas));
+        const wall = areas.find(area => isWallArea(area.name));
+        return areas.map(area => isWallArea(area.name)
+            ? { ...area, ...(area.id === wall.id ? fields : this._wallFields({ state: 'provisional' })) } : area);
+    }
+
+    async _recalculateMurosYVanosArea(inspectionId, db) {
+        const [inspection, areas] = await Promise.all([
+            db.inspection.findUnique({ where: { id: inspectionId }, select: { notes: true } }),
+            this._orderedAreas(db, inspectionId)
         ]);
+        const measurement = calculateWallMeasurement(declaredSquareMeters(inspection?.notes), areas);
+        const fields = this._wallFields(measurement);
+        let wall = areas.find(area => isWallArea(area.name));
+        if (!wall && areas.length) {
+            wall = await db.inspectionArea.create({ data: {
+                inspectionId, name: 'MUROS Y VANOS', category: 'estructura/acabados', status: 'pendiente',
+                sortOrder: areas.reduce((max, area) => Math.max(max, area.sortOrder), 0) + 1, ...fields
+            } });
+        } else if (wall && (wall.measurementMode !== fields.measurementMode ||
+            ['calculatedAreaM2', 'lengthM', 'widthM'].some(key => this._toNumber(wall[key], null) !== fields[key]))) {
+            wall = await db.inspectionArea.update({ where: { id: wall.id }, data: fields });
+        }
+        return { ...measurement, wall };
+    }
+
+    async refreshAreaMeasurements(inspectionId, tx) {
+        return this._refreshLockedSummary(tx, inspectionId, await this._getDefaultConsideracion());
+    }
+
+    async confirmWallMeasurement(inspectionId, userId, tx) {
+        const measurement = await this._recalculateMurosYVanosArea(inspectionId, tx);
+        if (measurement.state === 'missing-total') {
+            throw new AppError('Registra el área total declarada del inmueble antes de finalizar.', 422, 'DECLARED_AREA_REQUIRED');
+        }
+        if (measurement.state === 'excess') {
+            throw new AppError(`Los ambientes superan el área declarada por ${(-measurement.difference).toFixed(2)} m². Corrige las medidas antes de finalizar.`,
+                422, 'WALL_AREA_INCONSISTENT', { excessM2: -measurement.difference });
+        }
+        if (measurement.state !== 'ready' || !measurement.wall) {
+            throw new AppError('Completa las medidas de los ambientes incluidos antes de finalizar.', 422, 'MURS_Y_VANOS_REQUIRED');
+        }
+        await this._upsertMurosObservation(inspectionId, measurement.wall.id, measurement.difference / measurement.total * 100,
+            measurement.difference, measurement.total, userId, tx);
+        return measurement;
+    }
+
+    async _recalculateSummary(inspectionId, db, defaultConsideracion, measurement) {
+        const observations = await db.inspectionObservation.findMany({
+            where: { inspectionId }, select: { severity: true }
+        });
         const counts = {
-            totalAreaM2: this._roundToTwo(areas.reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0)),
+            totalAreaM2: measurement.state === 'ready' ? measurement.total : measurement.measured,
             totalObservations: observations.length,
             criticalObservations: observations.filter((item) => item.severity === 'critica').length,
             highObservations: observations.filter((item) => item.severity === 'alta').length,
@@ -741,7 +770,9 @@ class InspectionExecutionService {
         });
         const fields = { title, description, severity, recommendation };
         if (current) {
-            await db.update({ where: { id: current.id }, data: fields });
+            if (Object.entries(fields).some(([key, value]) => current[key] !== value)) {
+                await db.update({ where: { id: current.id }, data: fields });
+            }
         } else {
             await db.create({
                 data: {
@@ -756,9 +787,11 @@ class InspectionExecutionService {
         }
     }
 
-    _buildExecutionStats(summary, areas, observations, photos) {
+    _buildExecutionStats(summary, areas, observations, photos, declared) {
+        const metric = declared === undefined ? null : calculateWallMeasurement(declared, areas);
         return {
-            totalAreaM2: this._roundToTwo(areas.reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0)),
+            totalAreaM2: metric ? (metric.state === 'ready' ? metric.total : metric.measured)
+                : this._toNumber(summary?.totalAreaM2, this._roundToTwo(areas.reduce((sum, area) => sum + this._toNumber(area.calculatedAreaM2), 0))),
             areasRegistered: areas.length,
             totalObservations: observations.length,
             criticalObservations: observations.filter(i => i.severity === 'critica').length,
@@ -804,12 +837,12 @@ class InspectionExecutionService {
         const length = this._toNullableDecimal(lengthM);
         const width = this._toNullableDecimal(widthM);
         if (length === null || width === null) return null;
-        return this._roundToTwo(length * width);
+        return metricCents(length * width) / 100;
     }
 
     _toNullableDecimal(value) {
         if (value === undefined || value === null || value === '') return null;
-        return this._roundToTwo(Number(value));
+        return metricCents(Number(value)) / 100;
     }
 
     _toNullableText(value) {

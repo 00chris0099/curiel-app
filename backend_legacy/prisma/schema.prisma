@@ -242,6 +242,7 @@ model Inspection {
   summary       InspectionSummary?
   finalReport   FinalInspectionReport?
   reportPreparation InspectionReportPreparation?
+  conclusionDrafts InspectionConclusionDraft[]
   reportReissues InspectionReportReissue[]
   responses     InspectionResponse[]
 
@@ -269,6 +270,21 @@ model InspectionReportPreparation {
 
   @@index([status, nextAttempt], map: "inspection_report_preparations_due_idx")
   @@map("inspection_report_preparations")
+}
+
+model InspectionConclusionDraft {
+  inspectionId   String     @map("inspection_id") @db.Uuid
+  sourceVersion  String     @map("source_version") @db.VarChar(64)
+  status         String     @default("pending") @db.VarChar(12)
+  dueAt          DateTime   @default(now()) @map("due_at") @db.Timestamptz(6)
+  selection      Json?
+  usedAi         Boolean    @default(false) @map("used_ai")
+  approvedAt     DateTime?  @map("approved_at") @db.Timestamptz(6)
+  inspection     Inspection @relation(fields: [inspectionId], references: [id], onDelete: Cascade)
+
+  @@id([inspectionId, sourceVersion])
+  @@index([status, dueAt], map: "inspection_conclusion_drafts_due_idx")
+  @@map("inspection_conclusion_drafts")
 }
 
 model InspectionReportReissue {

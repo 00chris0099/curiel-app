@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { getApiErrorMessage } from '../../api/axios';
+import { useOnlineStatus } from '../../hooks/useOnlineStatus';
 import { CustomIcon } from '../CustomIcon';
 import inspectionService from '../../services/inspection.service';
-import { ReportVersionChangedError } from '../../services/reportExport';
+import { ReportExportStillPreparing, ReportVersionChangedError } from '../../services/reportExport';
 import type { InspectionReportFormat } from '../../types';
 
 type ReportPreviewProps = {
@@ -13,7 +14,7 @@ type ReportPreviewProps = {
     onClose: () => void;
 };
 
-type DownloadState = { status: 'pending' | 'done' | 'failed'; message: string };
+type DownloadState = { status: 'pending' | 'paused' | 'done' | 'failed'; message: string };
 const labels = { pdf: 'PDF', docx: 'Word' } as const;
 
 function saveReport(blob: Blob, projectName: string, format: InspectionReportFormat, reissueVersion?: string) {
@@ -37,6 +38,7 @@ function ReportPreviewSession({ inspectionId, projectName, reissueVersion, onClo
     const [revision, setRevision] = useState(0);
     const [downloads, setDownloads] = useState<Partial<Record<InspectionReportFormat, DownloadState>>>({});
     const [versionChanged, setVersionChanged] = useState(false);
+    const { effectiveOnline } = useOnlineStatus();
 
     useEffect(() => {
         const modal = dialog.current;
@@ -50,14 +52,27 @@ function ReportPreviewSession({ inspectionId, projectName, reissueVersion, onClo
     }, []);
 
     useEffect(() => {
+        if (!effectiveOnline || preview) return;
         const request = new AbortController();
         void inspectionService.previewReport(inspectionId, request.signal, reissueVersion).then((result) => {
-            if (!request.signal.aborted) setPreview(result);
+            if (!request.signal.aborted) { setError(undefined); setPreview(result); }
         }).catch((err: unknown) => {
             if (!request.signal.aborted) setError(getApiErrorMessage(err, 'No se pudo cargar la vista previa.'));
         });
         return () => request.abort();
-    }, [inspectionId, reissueVersion, revision]);
+    }, [inspectionId, reissueVersion, revision, effectiveOnline, preview]);
+
+    useEffect(() => {
+        if (effectiveOnline || !requests.current.size) return;
+        const paused = [...requests.current.entries()];
+        requests.current.clear();
+        paused.forEach(([, request]) => request.abort());
+        setDownloads(current => {
+            const next = { ...current };
+            for (const [format] of paused) next[format] = { status: 'paused', message: `Descarga de ${labels[format]} en pausa. El servidor puede seguir preparando el informe.` };
+            return next;
+        });
+    }, [effectiveOnline]);
 
     const refresh = () => {
         requests.current.forEach((request) => request.abort());
@@ -70,7 +85,7 @@ function ReportPreviewSession({ inspectionId, projectName, reissueVersion, onClo
     };
 
     const download = async (format: InspectionReportFormat) => {
-        if (!preview || versionChanged || requests.current.has(format)) return;
+        if (!effectiveOnline || !preview || versionChanged || requests.current.has(format)) return;
         const request = new AbortController();
         requests.current.set(format, request);
         const progress = (state: DownloadState) => {
@@ -96,7 +111,8 @@ function ReportPreviewSession({ inspectionId, projectName, reissueVersion, onClo
                 setVersionChanged(true);
                 return;
             }
-            progress({ status: 'failed', message: getApiErrorMessage(err, `No se pudo descargar ${labels[format]}.`) });
+            progress({ status: err instanceof ReportExportStillPreparing ? 'paused' : 'failed',
+                message: getApiErrorMessage(err, `No se pudo descargar ${labels[format]}.`) });
         } finally {
             if (requests.current.get(format) === request) requests.current.delete(format);
         }
@@ -121,22 +137,23 @@ function ReportPreviewSession({ inspectionId, projectName, reissueVersion, onClo
                         </button>
                     </div>
                     <div className="mt-3 flex flex-wrap items-center gap-2">
-                        <button type="button" onClick={() => void download('docx')} disabled={!preview || versionChanged || downloads.docx?.status === 'pending'}
+                        <button type="button" onClick={() => void download('docx')} disabled={!effectiveOnline || !preview || versionChanged || downloads.docx?.status === 'pending'}
                             className="rounded-md bg-blue-700 px-3 py-2 text-sm font-semibold text-white hover:bg-blue-800 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-700 disabled:opacity-50">
-                            {downloads.docx?.status === 'failed' ? 'Reintentar Word' : 'Descargar Word'}
+                            {downloads.docx?.status === 'paused' ? 'Continuar Word' : downloads.docx?.status === 'failed' ? 'Reintentar Word' : 'Descargar Word'}
                         </button>
-                        <button type="button" onClick={() => void download('pdf')} disabled={!preview || versionChanged || downloads.pdf?.status === 'pending'}
+                        <button type="button" onClick={() => void download('pdf')} disabled={!effectiveOnline || !preview || versionChanged || downloads.pdf?.status === 'pending'}
                             className="rounded-md border border-slate-300 px-3 py-2 text-sm font-semibold hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-blue-600 disabled:opacity-50 dark:border-slate-600 dark:hover:bg-slate-800">
-                            {downloads.pdf?.status === 'failed' ? 'Reintentar PDF' : 'Descargar PDF'}
+                            {downloads.pdf?.status === 'paused' ? 'Continuar PDF' : downloads.pdf?.status === 'failed' ? 'Reintentar PDF' : 'Descargar PDF'}
                         </button>
                         {(preview || error) && (
-                            <button type="button" onClick={refresh} className="px-2 py-2 text-sm font-medium text-blue-700 underline-offset-4 hover:underline dark:text-blue-300">
+                            <button type="button" onClick={refresh} disabled={!effectiveOnline} className="px-2 py-2 text-sm font-medium text-blue-700 underline-offset-4 hover:underline disabled:opacity-50 dark:text-blue-300">
                                 {versionChanged ? 'Cargar versión actual' : error ? 'Reintentar vista previa' : 'Actualizar vista previa'}
                             </button>
                         )}
                     </div>
                     <div aria-live="polite" className="mt-2 space-y-1 text-xs text-slate-600 dark:text-slate-300">
-                        {versionChanged ? <p className="text-amber-800 dark:text-amber-200">El informe cambió. Carga la versión actual y revísala antes de descargar.</p>
+                        {!effectiveOnline ? <p>Sin conexión con el servidor. Podrás consultar y descargar al reconectar.</p>
+                            : versionChanged ? <p className="text-amber-800 dark:text-amber-200">El informe cambió. Carga la versión actual y revísala antes de descargar.</p>
                             : !downloads.pdf && !downloads.docx && <p>Revisa el informe mientras se prepara el PDF. El Word se puede editar después de descargarlo.</p>}
                         {Object.entries(downloads).map(([format, state]) => (
                             <p key={format} className={state.status === 'failed' ? 'text-red-700 dark:text-red-300' : undefined}>{state.message}</p>
@@ -149,8 +166,8 @@ function ReportPreviewSession({ inspectionId, projectName, reissueVersion, onClo
                             className="h-full w-full max-w-[900px] border-0 bg-white shadow-sm" />
                     ) : (
                         <div className="flex max-w-sm items-center gap-3 self-center px-4 text-sm" role={error ? 'alert' : 'status'}>
-                            {!error && <CustomIcon name="sync" size="sm" spin />}
-                            {error || 'Cargando la vista previa…'}
+                            {!error && effectiveOnline && <CustomIcon name="sync" size="sm" spin />}
+                            {!effectiveOnline ? 'Esperando conexión para abrir el informe…' : error || 'Cargando la vista previa…'}
                         </div>
                     )}
                 </div>

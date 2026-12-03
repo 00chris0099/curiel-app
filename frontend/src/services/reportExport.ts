@@ -14,6 +14,17 @@ const mimeTypes: Record<InspectionReportFormat, string> = {
     pdf: 'application/pdf',
     docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
 };
+const signatures: Record<InspectionReportFormat, number[]> = {
+    pdf: [0x25, 0x50, 0x44, 0x46, 0x2d], // %PDF-
+    docx: [0x50, 0x4b, 0x03, 0x04],       // Contenedor ZIP de un Word.
+};
+
+async function isExpectedFile(blob: Blob, format: InspectionReportFormat, contentType: unknown) {
+    if (String(contentType || blob.type).split(';', 1)[0].trim().toLowerCase() !== mimeTypes[format]) return false;
+    const signature = signatures[format];
+    const bytes = new Uint8Array(await blob.slice(0, signature.length).arrayBuffer());
+    return signature.every((byte, index) => bytes[index] === byte);
+}
 
 const pollDelay = (retryAfter: unknown) => Math.max(3000, Math.min(10000, (Number(retryAfter) || 3) * 1000));
 const versionPattern = /^[a-f0-9]{64}$/;
@@ -29,6 +40,13 @@ export class ReportVersionChangedError extends Error {
     constructor(message = 'El informe cambió. Actualiza la vista previa antes de volver a descargar.') {
         super(message);
         this.name = 'ReportVersionChangedError';
+    }
+}
+
+export class ReportExportStillPreparing extends Error {
+    constructor() {
+        super('El informe sigue en preparación. Puedes continuar la descarga sin iniciar otra generación.');
+        this.name = 'ReportExportStillPreparing';
     }
 }
 
@@ -80,6 +98,10 @@ async function retryReportRequest<T>(request: () => Promise<T>, deadline: number
     }
 }
 
+export function retryReportPreview<T>(request: () => Promise<T>, signal?: AbortSignal) {
+    return retryReportRequest(request, Date.now() + 35_000, signal);
+}
+
 export async function downloadInspectionExport(id: string, format: InspectionReportFormat, options: ReportDownloadOptions = {}): Promise<Blob> {
     const { signal, onPending } = options;
     let version = options.version ?? options.reissueVersion;
@@ -96,8 +118,7 @@ export async function downloadInspectionExport(id: string, format: InspectionRep
             retry = false;
 
             if (response.status === 200) {
-                const type = String(response.headers['content-type'] || response.data.type).toLowerCase();
-                if (!type.startsWith(mimeTypes[format])) {
+                if (!await isExpectedFile(response.data, format, response.headers['content-type'])) {
                     throw new Error('El servidor no devolvió un archivo de informe válido.');
                 }
                 checkVersion(version, response.headers['x-report-version']);
@@ -121,7 +142,7 @@ export async function downloadInspectionExport(id: string, format: InspectionRep
                 interval = Math.min(10000, interval + 1000);
             }
         }
-        throw new Error('Se agotó la espera de la descarga. Puedes volver a intentarlo sin cerrar la vista previa.');
+        throw new ReportExportStillPreparing();
     } catch (error: unknown) {
         if (axios.isAxiosError(error) && error.response) {
             type ErrorPayload = { message?: string; error?: { message?: string; code?: string } };

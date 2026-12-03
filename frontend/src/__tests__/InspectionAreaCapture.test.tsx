@@ -46,17 +46,22 @@ function renderCapture() {
     );
 }
 
-it('monta una sola cámara y conserva el área al adjuntar una foto', async () => {
+it('abre la cámara nativa y conserva el área y la observación al confirmar', async () => {
     vi.mocked(saveObservationCapture).mockResolvedValueOnce({ areaId: 'cocina', description: '', file: null });
     const { container } = renderCapture();
     fireEvent.click(screen.getByRole('button', { name: /Cocina/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Nueva observación' }));
     expect(container.querySelectorAll('input[type=file]')).toHaveLength(2);
-    const capture = container.querySelector('input[capture]')!;
+    const capture = container.querySelector<HTMLInputElement>('input[capture]')!;
+    const click = vi.spyOn(capture, 'click');
     const file = new File(['foto'], 'evidencia.jpg', { type: 'image/jpeg' });
-    fireEvent.change(capture, { target: { files: [file] } });
     fireEvent.change(screen.getByRole('textbox', { name: 'Descripción' }), { target: { value: 'Junta por sellar' } });
     fireEvent.click(screen.getByRole('radio', { name: /Media/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Cámara' }));
+    expect(click).toHaveBeenCalledOnce();
+    expect(container.querySelector('video')).toBeNull();
+    fireEvent.change(capture, { target: { files: [file] } });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Girar' })).toBeEnabled());
     fireEvent.click(screen.getByRole('button', { name: 'Principal' }));
     fireEvent.click(screen.getByRole('button', { name: 'Girar' }));
     fireEvent.click(screen.getByRole('button', { name: 'Grabar' }));
@@ -75,6 +80,7 @@ it('conserva la descripción y la foto cuando falla el guardado', async () => {
     fireEvent.click(screen.getByRole('button', { name: /Cocina/ }));
     fireEvent.click(screen.getByRole('button', { name: 'Nueva observación' }));
     fireEvent.change(container.querySelector('input[capture]')!, { target: { files: [new File(['foto'], 'evidencia.jpg')] } });
+    await waitFor(() => expect(screen.getByRole('textbox', { name: 'Descripción' })).toBeEnabled());
     const caption = screen.getByRole('textbox', { name: 'Descripción' });
     fireEvent.change(caption, { target: { value: 'Junta por sellar' } });
     fireEvent.click(screen.getByRole('button', { name: 'Grabar' }));
@@ -92,6 +98,26 @@ it('añade una descripción frecuente sin pisar el texto del inspector', async (
     fireEvent.click(screen.getByRole('button', { name: 'Elegir de una lista' }));
     fireEvent.click(await screen.findByRole('button', { name: /juntas abiertas/ }));
     expect(caption).toHaveValue('Cerca de la ventana.\nSe observan juntas abiertas. Revisar el sellado.');
+});
+
+it('impide escribir o pegar más del límite sin recortar lo que ya está escrito', async () => {
+    renderCapture();
+    fireEvent.click(screen.getByRole('button', { name: /Cocina/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Nueva observación' }));
+    const description = screen.getByRole('textbox', { name: 'Descripción' });
+    const save = screen.getByRole('button', { name: 'Grabar' });
+    const valid = 'á'.repeat(499) + '📷';
+    const oversized = valid + 'Z';
+    fireEvent.change(description, { target: { value: valid } });
+    fireEvent.change(description, { target: { value: oversized } });
+    expect(description).toHaveValue(valid);
+    expect(screen.getByText('500/500 caracteres')).toBeInTheDocument();
+    expect(save).toBeEnabled();
+    const recommendation = screen.getByLabelText('Recomendación del hallazgo');
+    fireEvent.change(recommendation, { target: { value: 'x'.repeat(350) } });
+    fireEvent.change(recommendation, { target: { value: 'x'.repeat(352) } });
+    expect(recommendation).toHaveValue('x'.repeat(350));
+    expect(save).toBeEnabled();
 });
 
 it('edita el catálogo sin señal y recupera el texto al volver a abrirlo', async () => {

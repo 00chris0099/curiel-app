@@ -2,9 +2,10 @@ import { openDB, type DBSchema } from 'idb'
 import { publishOfflineChange } from './offlineEvents'
 import { hasUnsavedPhotos, PhotoInputError } from './unsavedPhotos'
 import { parseDepartmentInspectionNotes } from './inspectionMetadata'
-import { isWallArea, wallRemainder } from './wallMeasurements'
+import { areaMeasurement, calculateWallMeasurement, isWallArea } from './wallMeasurements'
 import { createBoundedBitmap } from './inspectionPhotoInput'
 import { captureDraftHasChanges } from './captureDraftChanges'
+import type { ReportTextField } from './reportTextLimits'
 import type {
   Inspection,
   InspectionExecutionData,
@@ -61,6 +62,7 @@ export type OfflineSyncItem = {
   syncStatus: OfflineSyncStatus
   errorMessage?: string | null
   errorCode?: string | null
+  textLimitFields?: ReportTextField[]
   nextRetryAt?: number
   attempts?: number
   createdAt: string
@@ -140,17 +142,44 @@ interface OfflineDbSchema extends DBSchema {
 }
 
 const DB_VERSION = 4
+const localReadDeadline = 4500
+
+async function withinLocalReadDeadline<T>(read: Promise<T>, onTimeout?: () => void): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([read, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => {
+        onTimeout?.()
+        reject(new Error('No se pudo acceder a los datos guardados en este teléfono.'))
+      }, localReadDeadline)
+    })])
+  } finally { clearTimeout(timer) }
+}
 
 // El almacén antiguo no identificaba al propietario. Nunca se abre ni se migra a otra cuenta.
 const databases = new Map<string, ReturnType<typeof openAccountDatabase>>()
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', () => {
+    // A page kept alive by the browser must not hold the local store open for the next page.
+    // Closing a connection lets its already-started transactions finish; it does not delete any data.
+    for (const pending of databases.values()) void pending.then(db => db.close(), () => undefined)
+    databases.clear()
+  })
+}
 
 function dbForAccount(accountId: string) {
   if (!accountId) throw new Error('Inicia sesión para acceder a datos guardados en este equipo')
   let pending = databases.get(accountId)
   if (!pending) {
-    pending = openAccountDatabase(accountId)
+    const nativeOpen = openAccountDatabase(accountId)
+    const attempt = withinLocalReadDeadline(nativeOpen, () => {
+      // The native request may still finish after our timeout. Don't leave an unused connection open.
+      void nativeOpen.then(db => db.close(), () => undefined)
+    })
+    pending = attempt
     databases.set(accountId, pending)
-    void pending.catch(() => { databases.delete(accountId) })
+    void attempt.catch(() => { if (databases.get(accountId) === attempt) databases.delete(accountId) })
   }
   return pending
 }
@@ -352,7 +381,22 @@ export const getCachedInspectionDetail = async (accountId: string, inspectionId:
 }
 
 // Cached execution data
-const executionStamp = (previous?: string) => new Date(Math.max(Date.now(), previous ? Date.parse(previous) + 1 : 0)).toISOString()
+const executionStamp = (previous?: string) => new Date(Math.max(Date.now(), (Date.parse(previous ?? '') || 0) + 1)).toISOString()
+
+export async function cacheDeclaredAreaUpdate(accountId: string, inspection: Inspection) {
+  const db = await dbForAccount(accountId)
+  const tx = db.transaction(['cached_execution_data', 'cached_inspection_details'], 'readwrite')
+  const execution = tx.objectStore('cached_execution_data')
+  const snapshot = await execution.get(inspection.id)
+  if (snapshot?.data.inspection && Date.parse(snapshot.data.inspection.updatedAt) <= Date.parse(inspection.updatedAt)) {
+    await execution.put({ ...snapshot, updatedAt: executionStamp(snapshot.updatedAt), data: {
+      ...snapshot.data,
+      inspection: { ...snapshot.data.inspection, notes: inspection.notes, updatedAt: inspection.updatedAt },
+    } })
+  }
+  await tx.objectStore('cached_inspection_details').put({ inspectionId: inspection.id, data: inspection, updatedAt: new Date().toISOString() })
+  await tx.done
+}
 
 export const saveCachedExecutionData = async (accountId: string, inspectionId: string, data: InspectionExecutionData, expectedStamp?: string | null) => {
   const db = await dbForAccount(accountId)
@@ -387,20 +431,38 @@ export const getCachedExecutionData = async (accountId: string, inspectionId: st
 export const saveExecutionSnapshot = saveCachedExecutionData
 export const getExecutionSnapshot = getCachedExecutionData
 
-// Execution drafts
-export const saveExecutionDraft = async (accountId: string, draft: ExecutionDraft) => {
-  const db = await dbForAccount(accountId)
-  await db.put('executionDrafts', draft)
-}
-
 export const getExecutionDraft = async (accountId: string, inspectionId: string) => {
   const db = await dbForAccount(accountId)
-  return db.get('executionDrafts', inspectionId)
+  return withinLocalReadDeadline(db.get('executionDrafts', inspectionId))
 }
 
-export const clearExecutionDraft = async (accountId: string, inspectionId: string) => {
+// A second tab may read the same draft. Only edit or clear the version this tab actually read or wrote.
+export const writeExecutionDraft = async (
+  accountId: string, inspectionId: string, expectedStamp: string | null,
+  draft: Pick<ExecutionDraft, 'metricNotes' | 'summaryForm' | 'expected'> | null,
+): Promise<{ saved: true; stamp: string | null } | { saved: false }> => {
   const db = await dbForAccount(accountId)
-  await db.delete('executionDrafts', inspectionId)
+  const tx = db.transaction('executionDrafts', 'readwrite')
+  const current = await tx.store.get(inspectionId)
+  if ((current?.updatedAt ?? null) !== expectedStamp) {
+    await tx.done
+    return { saved: false }
+  }
+  const other: Partial<ExecutionDraft> = { ...current }
+  delete other.inspectionId
+  delete other.updatedAt
+  delete other.summaryForm
+  delete other.metricNotes
+  delete other.expected
+  if (!draft && !Object.keys(other).length) {
+    if (current) await tx.store.delete(inspectionId)
+    await tx.done
+    return { saved: true, stamp: null }
+  }
+  const stamp = executionStamp(current?.updatedAt)
+  await tx.store.put({ ...other, ...draft, inspectionId, updatedAt: stamp })
+  await tx.done
+  return { saved: true, stamp }
 }
 
 const observationCatalogKey = 'catalog:observations'
@@ -751,6 +813,7 @@ export const getServerRevisionForLocalId = async (accountId: string, localId: st
 
 // Merge execution data with pending queue items
 export const mergeExecutionWithQueue = (base: InspectionExecutionData, queueItems: OfflineSyncItem[]): InspectionExecutionData => {
+  const active = Boolean(base.inspection && !['finalizada', 'cancelada'].includes(base.inspection.status))
   const result: InspectionExecutionData = {
     inspection: base.inspection,
     areas: [...safeArray(base.areas)],
@@ -777,15 +840,17 @@ export const mergeExecutionWithQueue = (base: InspectionExecutionData, queueItem
     switch (item.entityType) {
       case 'area': {
         if (item.action === 'create') {
+          const walls = active && isWallArea(item.data.name)
+          if (walls && result.areas.some(area => isWallArea(area.name))) break
           const area: InspectionArea = {
             id: item.clientId,
             inspectionId: item.inspectionId,
             name: item.data.name,
             category: item.data.category,
-            lengthM: item.data.lengthM ?? null,
-            widthM: item.data.widthM ?? null,
-            calculatedAreaM2: item.data.lengthM != null && item.data.widthM != null ? Number((item.data.lengthM * item.data.widthM).toFixed(2)) : null,
-            measurementMode: item.data.measurementMode ?? null,
+            lengthM: walls ? null : item.data.lengthM ?? null,
+            widthM: walls ? null : item.data.widthM ?? null,
+            calculatedAreaM2: walls ? null : areaMeasurement(item.data.lengthM ?? null, item.data.widthM ?? null),
+            measurementMode: walls ? 'automatico' : item.data.measurementMode ?? null,
             ceilingHeightM: item.data.ceilingHeightM ?? null,
             notes: item.data.notes || null,
             status: item.data.status || 'pendiente',
@@ -799,16 +864,23 @@ export const mergeExecutionWithQueue = (base: InspectionExecutionData, queueItem
         if (item.action === 'update') {
           result.areas = result.areas.map(area => {
             if (area.id !== item.targetId) return area
+            if (active && isWallArea(area.name)) {
+              return { ...area, category: item.data.category ?? area.category, status: item.data.status ?? area.status,
+                notes: item.data.notes === undefined ? area.notes : item.data.notes,
+                ceilingHeightM: item.data.ceilingHeightM === undefined ? area.ceilingHeightM : item.data.ceilingHeightM }
+            }
+            if (active && item.data.name && isWallArea(item.data.name)) return area
             const lengthM = item.data.lengthM === undefined ? area.lengthM : item.data.lengthM
             const widthM = item.data.widthM === undefined ? area.widthM : item.data.widthM
             return { ...area, ...item.data, lengthM, widthM,
               calculatedAreaM2: item.data.lengthM !== undefined || item.data.widthM !== undefined
-                ? lengthM != null && widthM != null ? Number((lengthM * widthM).toFixed(2)) : null
+                ? areaMeasurement(lengthM, widthM)
                 : area.calculatedAreaM2 }
           })
         }
 
         if (item.action === 'delete' && item.syncStatus !== 'failed') {
+          if (active && result.areas.find(area => isWallArea(area.name))?.id === item.targetId) break
           result.areas = result.areas.filter((area) => area.id !== item.targetId)
           result.observations = result.observations.filter((observation) => observation.areaId !== item.targetId)
           result.photos = result.photos.filter((photo) => photo.areaId !== item.targetId)
@@ -911,16 +983,18 @@ export const mergeExecutionWithQueue = (base: InspectionExecutionData, queueItem
     }
   }
 
-  if (result.inspection && !['finalizada', 'cancelada'].includes(result.inspection.status)) {
-    const total = Number(parseDepartmentInspectionNotes(result.inspection.notes).metadata?.squareMeters) || null
-    const difference = wallRemainder(total, result.areas)
-    const walls = result.areas.find(area => isWallArea(area.name))
-    if (walls && walls.measurementMode !== 'manual' && difference !== null && difference >= 0) {
-      result.areas = result.areas.map(area => area.id === walls.id ? { ...area, calculatedAreaM2: difference } : area)
-    }
+  const metric = active ? calculateWallMeasurement(parseDepartmentInspectionNotes(result.inspection.notes).metadata?.squareMeters, result.areas) : null
+  if (metric) {
+    const wall = result.areas.find(area => isWallArea(area.name))
+    result.areas = result.areas.map(area => {
+      if (!isWallArea(area.name)) return area
+      const value = area.id === wall?.id && metric.state === 'ready' ? metric.difference : null
+      return { ...area, calculatedAreaM2: value, lengthM: value, widthM: value === null ? null : 1, measurementMode: 'automatico' }
+    })
   }
 
-  const totalAreaM2 = result.areas.reduce((sum, area) => sum + Number(area.calculatedAreaM2 || 0), 0)
+  const totalAreaM2 = metric ? metric.state === 'ready' ? metric.total! : metric.measured
+    : result.summary?.totalAreaM2 ?? result.areas.reduce((sum, area) => sum + Number(area.calculatedAreaM2 || 0), 0)
   const totalObservations = result.observations.length
   const criticalObservations = result.observations.filter((item) => item.severity === 'critica').length
   const highObservations = result.observations.filter((item) => item.severity === 'alta').length

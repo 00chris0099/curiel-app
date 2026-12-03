@@ -12,6 +12,7 @@
     "verify": "node scripts/verify.js",
     "test": "jest --coverage --passWithNoTests",
     "test:report-acceptance": "node scripts/acceptance-inspection-report.js",
+    "test:openrouter-conclusion": "node scripts/test-openrouter-conclusion.js",
     "verify:report-deployed": "node scripts/verify-deployed-inspection-report.js",
     "lint": "eslint src/**/*.js"
   },
@@ -70,7 +71,10 @@
     "fast-uri": "^3.1.9",
     "mysql2": "^3.23.1",
     "brace-expansion@1": "^1.1.21",
-    "brace-expansion@2": "^2.1.7"
+    "brace-expansion@2": "^2.1.7",
+    "googleapis-common@8": {
+      "gaxios": "7.3.1"
+    }
   },
   "engines": {
     "node": "^22.15.0 || >=24.0.0",

@@ -6,7 +6,7 @@ import type { Inspection, InspectionArea, InspectionExecutionData, InspectionPho
 import {
     acknowledgeSyncItem, addSyncQueueItem, getCachedInspectionDetail, getCachedInspections,
     getExecutionDraft, getPendingQueueItems, getServerIdForLocalId, getOfflinePhotoPreviews, prepareOfflinePhotos,
-    saveCachedInspectionDetail, saveCachedInspections, saveExecutionDraft, saveFieldDraft, getFieldDraft, getUnsubmittedFieldDrafts, getInspectionDraftIssues,
+    saveCachedInspectionDetail, saveCachedInspections, writeExecutionDraft, saveFieldDraft, getFieldDraft, getUnsubmittedFieldDrafts, getInspectionDraftIssues,
     saveExecutionSnapshot, getExecutionWorkspace, forgetExecutionSnapshot, getObservationCatalog, saveObservationCatalog,
 } from '../utils/offlineDb'
 
@@ -18,11 +18,30 @@ it('mantiene los textos frecuentes separados por cuenta y respeta un catálogo v
     expect(await getObservationCatalog('catalog-owner')).toEqual([])
 })
 
+it('sale de una apertura bloqueada sin borrar el borrador y vuelve a abrirlo cuando se libera', async () => {
+    const account = 'account-draft-blocked-by-old-tab'
+    const draft = { inspectionId: 'visit', updatedAt: '2026-12-02', metricNotes: 'Medida aún sin enviar' }
+    const previous = await openDB(`curiel-offline-account-${account}`, 1, { upgrade(db) {
+        db.createObjectStore('executionDrafts', { keyPath: 'inspectionId' })
+    } })
+    await previous.put('executionDrafts', draft)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+        const blocked = expect(getExecutionDraft(account, draft.inspectionId)).rejects.toThrow('datos guardados')
+        await vi.advanceTimersByTimeAsync(5000)
+        await blocked
+    } finally {
+        previous.close()
+        vi.useRealTimers()
+    }
+    expect(await getExecutionDraft(account, draft.inspectionId)).toEqual(draft)
+})
+
 it('separa la lista, detalles, borradores, fotos y asociaciones entre cuentas del mismo equipo', async () => {
     const inspection = { id: 'shared-inspection', projectName: 'Visible solo para la cuenta A' } as Inspection
     await saveCachedInspections('account-a', [inspection])
     await saveCachedInspectionDetail('account-a', inspection.id, inspection)
-    await saveExecutionDraft('account-a', { inspectionId: inspection.id, updatedAt: '2026-11-30', summaryForm: { note: 'privada' } })
+    await writeExecutionDraft('account-a', inspection.id, null, { summaryForm: { note: 'privada' } })
     const photo = await addSyncQueueItem('account-a', {
         inspectionId: inspection.id, entityType: 'photo', action: 'create', clientId: 'local-photo',
         data: { type: 'edificio' }, file: new Blob(['evidencia privada'], { type: 'image/jpeg' }),
@@ -128,6 +147,24 @@ it('identifica qué borrador abrir al terminar, sin incluir otras inspecciones n
     await saveFieldDraft(user, 'visit', 'cocina', 'photo-caption', null);
     expect(await getUnsubmittedFieldDrafts(user, 'visit')).toEqual(['notas de fotos']);
 });
+
+it('no reemplaza ni borra el borrador de una visita desde dos pestañas con la misma versión', async () => {
+    const account = 'account-shared-execution-draft'
+    const inspection = 'same-visit'
+    const initial = await writeExecutionDraft(account, inspection, null, { metricNotes: 'original' })
+    if (!initial.saved) throw new Error('No se creó el borrador de prueba')
+    const [newer, stale] = await Promise.all([
+        writeExecutionDraft(account, inspection, initial.stamp, { metricNotes: 'nuevo' }),
+        writeExecutionDraft(account, inspection, initial.stamp, null),
+    ])
+    expect(newer.saved).toBe(true)
+    expect(stale).toEqual({ saved: false })
+    expect(await writeExecutionDraft(account, inspection, initial.stamp, { metricNotes: 'otra pestaña' })).toEqual({ saved: false })
+    expect(await getExecutionDraft(account, inspection)).toMatchObject({ metricNotes: 'nuevo' })
+    if (!newer.saved) throw new Error('No se guardó el cambio de prueba')
+    expect(await writeExecutionDraft(account, inspection, newer.stamp, null)).toEqual({ saved: true, stamp: null })
+    expect(await getExecutionDraft(account, inspection)).toBeUndefined()
+})
 
 it('un reintento de rescate no sobrescribe una captura más nueva del mismo borrador', async () => {
     const newer = { description: 'Borrador nuevo' }

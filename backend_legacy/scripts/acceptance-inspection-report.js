@@ -191,8 +191,9 @@ async function run() {
         await db.connectAll();
         assert.equal(await prisma.inspecciones.finalInspectionReport.count(), 0, 'Usa una base de pruebas nueva y vacía de informes.');
         const config = require('../src/config');
-        const qaBrowser = process.env.CURIEL_QA_BROWSER === '1' && require('./acceptance-inspector-browser');
-        if (qaBrowser) {
+        const fieldBrowser = process.env.CURIEL_QA_BROWSER === '1';
+        const qaBrowser = (fieldBrowser || process.env.CURIEL_QA_BROWSER === 'reports') && require('./acceptance-inspector-browser');
+        if (fieldBrowser) {
             // Local transport only; exercise the production multipart/DB path without using a cloud account.
             require('../src/utils/cloudinary').uploadToCloudinary = async (_file, { public_id }) => ({
                 public_id, secure_url: await fixturePhoto('#668194'),
@@ -224,16 +225,16 @@ async function run() {
             .send({ name: 'Centro de lavado', lengthM: 3, widthM: 2 }).expect(201);
         const areaId = area.body.data.area.id;
         const areasUrl = visit + '/execution/areas';
+        await request(app).post(areasUrl).set('Authorization', inspector.auth)
+            .send({ name: 'Sala y comedor', lengthM: 7, widthM: 6 }).expect(201);
         const wall = (await request(app).post(areasUrl).set('Authorization', inspector.auth)
             .send({ name: 'Muros y vanos', measurementMode: 'automatico' }).expect(201)).body.data.area;
-        assert.equal(wall.calculatedAreaM2, 44);
+        assert.equal(wall.calculatedAreaM2, 2);
         const invalidArea = (await request(app).post(areasUrl).set('Authorization', inspector.auth)
             .send({ name: 'Área de validación temporal', lengthM: 60, widthM: 1 }).expect(201)).body.data.area;
-        const previousWall = await prisma.inspecciones.inspectionArea.findUnique({ where: { id: wall.id } });
-        assert.equal(Number(previousWall.calculatedAreaM2), 44, 'Un total incompatible no sustituye la última medida por cero');
+        const pendingWall = await prisma.inspecciones.inspectionArea.findUnique({ where: { id: wall.id } });
+        assert.equal(pendingWall.calculatedAreaM2, null, 'Un total incompatible debe quedar pendiente, no convertirse en cero');
         await request(app).delete(`${areasUrl}/${invalidArea.id}`).query({ expectedUpdatedAt: invalidArea.updatedAt }).set('Authorization', inspector.auth).expect(200);
-        await request(app).put(`${areasUrl}/${wall.id}`).set('Authorization', inspector.auth)
-            .send({ lengthM: 2, widthM: 1, measurementMode: 'manual', expected: { measurementMode: 'automatico' } }).expect(200);
         // Insertamos imágenes diminutas en la base temporal sin usar Cloudinary.
         const addPhoto = async (type, color, fields = {}) => prisma.media.photo.create({
             data: { inspectionId, uploadedById: inspector.id, type, url: await fixturePhoto(color), ...fields },
@@ -241,8 +242,8 @@ async function run() {
         await addPhoto('edificio', '#3c626b');
         await addPhoto('plano', '#c8af84');
         await addPhoto('area', '#9992a3', { areaId, caption: 'Vista general informativa.' });
-        const longCaption = `${'Registrar el detalle técnico y verificar todo el perímetro antes de sellar. '.repeat(7)}FIN DEL TEXTO DE PRUEBA.`;
-        for (let index = 1; index <= (qaBrowser ? 6 : 7); index++) {
+        const longCaption = `${'Registrar el detalle técnico y verificar todo el perímetro antes de sellar. '.repeat(6)}FIN DEL TEXTO DE PRUEBA.`;
+        for (let index = 1; index <= (fieldBrowser ? 6 : 7); index++) {
             const severities = ['leve', 'alta', 'media', 'critica', 'leve', 'media', 'leve'];
             const observation = await request(app).post(visit + '/execution/observations').set('Authorization', inspector.auth)
                 .send({ areaId, title: `Hallazgo ficticio ${index}`, description: index === 3 ? longCaption : 'Verificar el acabado.', type: 'acabados', severity: severities[index - 1] }).expect(201);
@@ -250,25 +251,39 @@ async function run() {
                 areaId, observationId: observation.body.data.observation.id, isMain: index === 2,
             });
         }
-        if (qaBrowser) await qaBrowser.testInspectorBrowser({ api: app, inspector, inspectionId, prisma, storage,
+        if (fieldBrowser) await qaBrowser.testInspectorBrowser({ api: app, inspector, inspectionId, prisma, storage,
             executablePath: reportService._resolveExecutablePath() });
+        const unphotographedNote = 'Se comprobó la apertura del registro sin documentarla con una foto.';
+        await request(app).post(visit + '/execution/observations').set('Authorization', inspector.auth)
+            .send({ areaId, title: 'Registro sin foto', description: unphotographedNote, type: 'acabados', severity: 'leve' }).expect(201);
         const walls = await prisma.inspecciones.inspectionArea.findFirst({ where: { inspectionId, name: 'MUROS Y VANOS' } });
-        assert.equal(Number(walls.calculatedAreaM2), 2, 'No recalcular la medida manual al editar fotos u otras áreas');
+        assert.equal(walls.measurementMode, 'automatico');
+        assert.equal(Number(walls.calculatedAreaM2), 2, 'La diferencia declarada y medida debe mantenerse al editar la evidencia');
+        const metricNotes = 'Sobre los 50 m² declarados se midieron 48 m² de ambientes. La diferencia de 2 m² corresponde a muros y vanos.';
         const completionId = randomUUID();
         const closeInspection = () => request(app).post(visit + '/execution/complete').set('Authorization', inspector.auth)
-            .send({ completionId, generalConclusion: 'Conclusión de aceptación.' }).expect(200);
+            .send({ completionId, metricNotes, generalConclusion: 'Conclusión de aceptación.' }).expect(200);
         await closeInspection();
         const status = (auth = inspector.auth) => request(app).get(visit + '/report/preparation').set('Authorization', auth).expect(200);
         assert.equal((await status()).body.data.status, 'pending');
         await request(app).post(visit + '/report/reissues').set('Authorization', admin.auth).expect(409);
         const jobs = prisma.inspecciones.inspectionReportPreparation;
+        assert.equal((await jobs.findUnique({ where: { inspectionId } })).submissionId, completionId);
+        const conclusionRoute = visit + '/report/conclusion';
+        const proposed = (await request(app).get(conclusionRoute).set('Authorization', admin.auth).expect(200)).body.data;
+        const reviewedConclusion = 'La revisión confirma las observaciones de acabados registradas.';
+        await request(app).put(conclusionRoute).set('Authorization', admin.auth)
+            .send({ revision: proposed.revision, generalConclusion: reviewedConclusion }).expect(200)
+            .expect(({ body }) => assert.equal(body.data.reviewed, true));
+        const reviewedSubmission = (await jobs.findUnique({ where: { inspectionId } })).submissionId;
+        assert.notEqual(reviewedSubmission, completionId, 'Guardar la revisión programa una nueva versión');
         // Recuperar un trabajo que quedó en curso al reiniciar, sin volver a enviar el cierre.
         const abandoned = await jobs.update({ where: { inspectionId }, data: { status: 'processing', attempts: 1, nextAttempt: new Date(0) } });
         await closeInspection();
         const retried = await request(app).post(visit + '/report/preparation/retry').set('Authorization', inspector.auth).expect(202);
         assert.equal(retried.body.data.status, 'processing');
         assert.deepEqual(await jobs.findUnique({ where: { inspectionId } }), abandoned);
-        assert.equal(abandoned.submissionId, completionId);
+        assert.equal(abandoned.submissionId, reviewedSubmission);
         await Promise.all([preparation.processReportPreparations(), preparation.processReportPreparations()]);
         const ready = (await status()).body.data;
         assert.equal(ready.status, 'ready', 'El PDF debe existir antes de abrir la vista previa');
@@ -284,7 +299,7 @@ async function run() {
         const pages = preview.text.split('<section');
         const hero = pages.find(section => section.includes('class="page hero"'));
         const [gallery, galleryExtra, ...additional] = pages.filter(section => section.includes('class="page gallery"'));
-        assert(hero?.includes('Hallazgo ficticio 2 · Verificar el acabado.') && hero.includes('class="bg grave">Grave'));
+        assert(hero?.includes('Hallazgo ficticio 2') && hero.includes('class="bg grave">Grave'));
         assert(gallery && galleryExtra && !additional.length);
         assert.equal((gallery.match(/class="ob"/g) || []).length, 6);
         assert.equal((galleryExtra.match(/class="ob"/g) || []).length, 1);
@@ -292,7 +307,12 @@ async function run() {
         assert(galleryExtra.includes('Vista general informativa.'));
         const order = [4, 3, 6, 1, 5, 7].map(index => gallery.indexOf(`Hallazgo ficticio ${index}`));
         assert(order.every((position, index) => position >= 0 && (!index || position > order[index - 1])));
-        assert(pages.some(section => section.includes('Detalle de los hallazgos') && section.includes('FIN DEL TEXTO DE PRUEBA.')));
+        const observationSheets = pages.filter(section => section.includes('class="page observation-sheet"'));
+        assert(observationSheets.some(section => section.includes('FIN DEL TEXTO DE PRUEBA.')));
+        assert(observationSheets.some(section => section.includes(unphotographedNote)));
+        assert(!preview.text.includes('Detalle de los hallazgos'));
+        assert(pages.some(section => section.includes('class="page metric"') && section.includes(metricNotes)));
+        assert(pages.some(section => section.includes('class="page closing-v3"') && section.includes(reviewedConclusion)));
         assert(preview.text.includes('data-report-brand="depainspect"'));
         assert(preview.text.includes('aria-label="DEPAINSPECT"'));
         assert(!preview.text.includes('info@tudepacheck.com'));
@@ -303,6 +323,8 @@ async function run() {
         const before = await verifyDeployment({ ...verifierOptions, phase: 'antes' }, { bearer });
         assert.equal(before.version, version);
         console.log('Aceptación: PDF automático antes de abrir la vista previa, foto principal y galería 6+1.');
+        if (qaBrowser) await qaBrowser.testReportReaders({ api: app, admin, inspector, inspectionId, version,
+            executablePath: reportService._resolveExecutablePath() });
         await request(app).patch(visit + '/status').set('Authorization', admin.auth)
             .send({ status: 'finalizada', notifyClient: true }).expect(200);
         assert.equal((await status(admin.auth)).body.data.status, 'idle');
@@ -310,6 +332,25 @@ async function run() {
         const approved = await request(app).get(visit + '/report/preview').set('Authorization', admin.auth).expect(200);
         assert.equal(approved.headers['x-report-version'], version);
         assert(approved.text.includes('data-report-brand="depainspect"'));
+        const email = require('../src/services/emailService');
+        const send = email.sendEmail;
+        let attemptsWithBadCredentials = 0;
+        try {
+            email.sendEmail = async () => {
+                attemptsWithBadCredentials++;
+                return { success: false, code: 'SMTP_AUTH_FAILED' };
+            };
+            await delivery.processFinalReports();
+            await delivery.processFinalReports(new Date(Date.now() + 3_600_000));
+            assert.equal(attemptsWithBadCredentials, 1, 'Un rechazo de credenciales no debe repetirse por cron');
+            const blocked = await request(app).get(visit + '/report/delivery').set('Authorization', admin.auth).expect(200);
+            assert.equal(blocked.body.data.status, 'failed');
+            assert.equal(blocked.body.data.lastFailure, 'SMTP_AUTH_FAILED');
+            assert.equal(blocked.body.data.canRetry, true);
+            assert.equal(blocked.body.data.attempts, 1);
+            assert.equal(smtp.messages.filter(message => message.recipients.includes(recipient)).length, 0);
+        } finally { email.sendEmail = send; }
+        await request(app).post(visit + '/report/delivery/retry').set('Authorization', admin.auth).expect(202);
         await delivery.processFinalReports();
         await delivery.processFinalReports();
         const state = await request(app).get(visit + '/report/delivery').set('Authorization', admin.auth).expect(200);

@@ -2,9 +2,12 @@ const path = require('path');
 const fs = require('fs');
 const config = require('../config');
 const {
-    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_NAME, isDepaInspectLayout, buildAttachedInspectionHtml,
+    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V3, DEPAINSPECT_NAME, isDepaInspectLayout, buildAttachedInspectionHtml,
 } = require('./inspectionReportTemplateHtml');
 const { CORPORATE_LAYOUT_ID, buildCorporateInspectionReportHtml } = require('./historical/inspectionReportLayoutA4');
+const { buildInspectionEvidence, buildMetricLayout } = require('./inspectionEvidenceLayout');
+const { buildInspectionConclusions } = require('./inspectionConclusions');
+const { isWallArea } = require('../utils/wallMeasurements');
 
 const escapeHtml = (value) => String(value ?? '')
     .replace(/&/g, '&amp;')
@@ -137,10 +140,15 @@ const buildAreaPhotos = (photos, image) => {
     `;
 };
 
-const buildReportModel = ({ inspection, metadata, areas, observations, photos, summary, recommendations, logoUrl, layoutVersion }) => {
+const buildReportModel = ({ inspection, metadata, areas, observations, photos, summary, recommendations, logoUrl, layoutVersion,
+    conclusionHighlights, conclusionPolicy }) => {
     const buildingPhoto = photos.find((p) => p.type === 'edificio') || null;
     const planPhoto = photos.find((p) => p.type === 'plano') || null;
-    const totalArea = areas.reduce((sum, area) => sum + Number(area.calculatedAreaM2 || 0), 0);
+    const currentLayout = layoutVersion === DEPAINSPECT_LAYOUT_ID;
+    const detailed = currentLayout || layoutVersion === DEPAINSPECT_LAYOUT_V3;
+    const storedTotal = summary?.totalAreaM2;
+    const totalArea = detailed && storedTotal != null && Number.isFinite(Number(storedTotal))
+        ? Number(storedTotal) : areas.reduce((sum, area) => sum + Number(area.calculatedAreaM2 || 0), 0);
     const sections = buildSectionModels(areas, observations, photos.filter((p) =>
         p.type !== 'edificio' && p.type !== 'plano'));
     const inspectorName = inspection.inspector?.fullName
@@ -155,7 +163,7 @@ const buildReportModel = ({ inspection, metadata, areas, observations, photos, s
     const apartmentNumber = metadata.apartmentNumber || 'No registrado';
     const serviceType = metadata.serviceType || inspection.inspectionType;
 
-    const muros = areas.find((area) => area.name.trim().toLowerCase() === 'muros y vanos');
+    const muros = areas.find((area) => detailed ? isWallArea(area.name) : area.name.trim().toLowerCase() === 'muros y vanos');
     const measured = muros?.calculatedAreaM2;
     const calculatedPercent = measured != null && measured !== '' && Number.isFinite(Number(measured)) && totalArea > 0
         ? (Number(measured) * 100 / totalArea).toFixed(1) : null;
@@ -177,10 +185,14 @@ const buildReportModel = ({ inspection, metadata, areas, observations, photos, s
     manualRecs.forEach((item) => allRecommendations.push(item));
 
     const isDepaInspect = isDepaInspectLayout(layoutVersion);
+    const evidence = detailed ? buildInspectionEvidence(sections, formatMetric) : null;
     return {
         buildingPhoto, planPhoto, sections, totalArea, inspectorName, inspectorRole, capValue,
         district, province, address, buildingName, apartmentNumber, serviceType, complianceText,
         allRecommendations: [...new Set(allRecommendations)],
+        metricLayout: currentLayout ? buildMetricLayout(areas, summary?.metricNotes, planPhoto?.caption) : null,
+        evidence,
+        conclusions: evidence ? buildInspectionConclusions(sections, summary, evidence, conclusionHighlights, conclusionPolicy === 'observed-v1') : null,
         brandName: isDepaInspect ? DEPAINSPECT_NAME : 'CURIEL',
         logoSrc: isDepaInspect ? DEPAINSPECT_LOGO : logoUrl || LOGO_BASE64,
         isDepaInspect,

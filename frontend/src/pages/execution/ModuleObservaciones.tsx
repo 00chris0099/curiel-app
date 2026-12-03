@@ -76,8 +76,7 @@ export const ModuleObservaciones = memo(({
     const closeEditor = () => {
         if (submitting.current || !areaId || !current) return;
         if (steps) { steps.closeEditor(); return; }
-        const changed = current.file || current.description !== (current.observation?.description || '')
-            || (current.observation && current.priority !== current.observation.severity);
+        const changed = captureDraftHasChanges(current);
         if (changed && !window.confirm('¿Salir del editor? Los cambios no grabados de este borrador se descartarán.')) return;
         void draft.replaceIfCurrent(current, emptySelection(areaId));
     };
@@ -157,7 +156,7 @@ export const ModuleObservaciones = memo(({
             : areaPhotos.filter(photo => photo.id === current.informativePhoto?.id);
         return <div className="space-y-2">
             {draftError}
-            <ObservationCaptureEditor accountId={accountId} areaName={area.name} draft={current} saving={saving} draftStatus={draft.status}
+            <ObservationCaptureEditor accountId={accountId} inspectionId={inspectionId} areaName={area.name} draft={current} saving={saving} draftStatus={draft.status}
                 storedPreview={(savedPhotos.find(photo => photo.isMain) ?? savedPhotos[0])?.url}
                 online={online} pendingCount={pendingCount} syncing={syncing} onSync={onSync}
                 onClose={closeEditor} onSave={save} onChange={transform => submitting.current ? Promise.resolve(false)

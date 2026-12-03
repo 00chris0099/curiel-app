@@ -37,6 +37,21 @@ it('no encola un hallazgo a medias si falla la preparación de la foto', async (
     expect(await reopen(user)).toMatchObject({ description: draft.description, editRevision: draft.editRevision });
 });
 
+it('conserva un borrador excedido y encola la recomendación completa cuando se ajusta', async () => {
+    const user = 'capture-report-text-limit';
+    const draft = { ...newObservationCapture('sala'), description: 'Descripción del acabado.', recommendation: 'r'.repeat(351) };
+    await persist(user, draft);
+    await expect(saveObservationCapture(user, 'visita', 'sala', draft)).rejects.toThrow('máximo 350');
+    expect(await getPendingQueueItems(user, 'visita')).toEqual([]);
+    expect(await reopen(user)).toMatchObject({ recommendation: draft.recommendation });
+    const fixed = { ...draft, recommendation: 'r'.repeat(350) };
+    await persist(user, fixed);
+    await saveObservationCapture(user, 'visita', 'sala', fixed);
+    expect(await getPendingQueueItems(user, 'visita')).toMatchObject([{
+        entityType: 'observation', data: { description: draft.description, recommendation: fixed.recommendation },
+    }]);
+});
+
 it('una foto informativa no fabrica un hallazgo y un informe enviado no acepta más fotos', async () => {
     const user = 'capture-informative';
     const draft = { ...newObservationCapture('sala'), description: 'Vista general.', priority: 'informativa' as const, file: photo() };

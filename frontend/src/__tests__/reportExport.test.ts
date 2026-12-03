@@ -11,7 +11,7 @@ const receipt = () => ({
 });
 const status = (state: string) => ({ data: { success: true, data: { status: state, version } } });
 const pdf = (fileVersion = version) => ({
-    status: 200, headers: { 'content-type': 'application/pdf', 'x-report-version': fileVersion }, data: new Blob(['%PDF']),
+    status: 200, headers: { 'content-type': 'application/pdf', 'x-report-version': fileVersion }, data: new Blob(['%PDF-1.7']),
 });
 
 describe('descarga de informes en segundo plano', () => {
@@ -20,7 +20,7 @@ describe('descarga de informes en segundo plano', () => {
 
     it('recibe una versión, consulta la cola y descarga solo cuando está lista', async () => {
         const mime = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-        const blob = new Blob(['PK'], { type: mime });
+        const blob = new Blob([new Uint8Array([0x50, 0x4b, 0x03, 0x04])], { type: mime });
         const pending = vi.fn();
         get.mockResolvedValueOnce(receipt())
             .mockResolvedValueOnce(status('processing'))
@@ -59,6 +59,13 @@ describe('descarga de informes en segundo plano', () => {
     it('rechaza un PDF que no coincide con la vista previa', async () => {
         get.mockResolvedValueOnce(pdf('b'.repeat(64)));
         await expect(downloadInspectionExport('id', 'pdf', { version })).rejects.toBeInstanceOf(ReportVersionChangedError);
+    });
+
+    it.each(['pdf', 'docx'] as const)('no descarga contenido incorrecto aunque su cabecera diga %s', async (format) => {
+        const headers = { 'x-report-version': version, 'content-type': format === 'pdf' ? 'application/pdf'
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' };
+        get.mockResolvedValueOnce({ status: 200, headers, data: new Blob(['<html>Respuesta del proxy</html>']) });
+        await expect(downloadInspectionExport('id', format, { version })).rejects.toThrow('archivo de informe válido');
     });
 
     it('traduce un conflicto del servidor sin volver a exportar otra versión', async () => {
