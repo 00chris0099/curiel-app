@@ -20,6 +20,9 @@ import {
     type SyncReceipt,
 } from '../utils/offlineDb'
 
+// The server accepts originals up to this size. A larger one stays on the phone and the prepared photo is sent.
+const maxOriginalBytes = 16 * 1024 * 1024
+
 class OriginalNotConfirmed extends Error {}
 class ConnectionPaused extends Error {
     constructor() { super('La conexión cambió. Los cambios pendientes siguen guardados en este teléfono.') }
@@ -190,7 +193,7 @@ async function sendItem(accountId: string, item: OfflineSyncItem, assertActive: 
                     })
                     : undefined
                 const payload = { ...item.data, areaId, observationId, clientId: item.clientId }
-                if (!item.originalFile) return send(() => inspectionService.createExecutionPhoto(id, payload, file))
+                if (!item.originalFile || (file && item.originalFile.size > maxOriginalBytes)) return send(() => inspectionService.createExecutionPhoto(id, payload, file))
                 const receipt = await send(() => inspectionService.createExecutionPhoto(id, payload, file, item.originalFile))
                 if (!receipt.photo.hasOriginal) throw new OriginalNotConfirmed('El servidor todavía no confirmó el original. Se conserva en este equipo.')
                 return receipt
@@ -277,7 +280,9 @@ async function runSync(accountId: string, assertActive: () => void, inspectionId
         const waiting: OfflineSyncItem[] = []
         for (const item of ordered) {
             if (!syncTransportAvailable()) return results
-            if (pausedInspections.has(item.inspectionId) || deferred.has(item.id) || waiting.some(prior => linkedTo(item, prior))) {
+            if (pausedInspections.has(item.inspectionId) || deferred.has(item.id) || waiting.some(prior => linkedTo(item, prior))
+                || ('waitsFor' in item && item.waitsFor?.some(id => !results.some(result => result.success && result.id === id)
+                    && queue.some(change => change.id === id)))) {
                 waiting.push(item)
                 continue
             }

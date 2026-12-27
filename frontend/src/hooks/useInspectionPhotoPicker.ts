@@ -1,4 +1,5 @@
 import { useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
+import { keepOfflineCapture } from '../services/phoneCopy.service';
 import { photoGalleryAccept } from '../utils/inspectionPhotoInput';
 import { clearPhoneCapture, confirmPhoneFileReceived, readPhoneCapture, startPhoneCapture } from '../utils/phoneCaptureRecovery';
 
@@ -84,6 +85,8 @@ export function useInspectionPhotoPicker({ accountId, scope, canPick, onPhoto, r
             if (await onPhoto(file, native ? 'camera' : 'gallery')) {
                 input.value = '';
                 clearAttempt(id);
+                // A gallery file is already on the phone. A copy that fails is offered again on the inspection screen.
+                if (native) void keepOfflineCapture(accountId, file).catch(() => undefined);
             } else {
                 setNotice({ key, message: 'La foto no se guardó en este teléfono. Revisa el borrador o adjúntala desde Galería.' });
             }

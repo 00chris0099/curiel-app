@@ -5,6 +5,7 @@ import { parseDepartmentInspectionNotes } from './inspectionMetadata'
 import { areaMeasurement, calculateWallMeasurement, isWallArea } from './wallMeasurements'
 import { createBoundedBitmap } from './inspectionPhotoInput'
 import { captureDraftHasChanges } from './captureDraftChanges'
+import { archivePhoto } from './photoArchive'
 import type { ReportTextField } from './reportTextLimits'
 import type {
   Inspection,
@@ -49,7 +50,7 @@ export type OfflineSyncItemPayload =
   | ({ entityType: 'observation'; action: 'create'; data: CreateInspectionObservationDto; clientId: string })
   | ({ entityType: 'observation'; action: 'update'; targetId: string; data: UpdateInspectionObservationDto })
   | ({ entityType: 'observation'; action: 'delete'; targetId: string; expectedUpdatedAt?: string })
-  | ({ entityType: 'photo'; action: 'create'; data: CreateInspectionPhotoDto; clientId: string; file?: Blob | null; fileName?: string; fileType?: string; originalFile?: File; previewUrl?: string })
+  | ({ entityType: 'photo'; action: 'create'; data: CreateInspectionPhotoDto; clientId: string; file?: Blob | null; fileName?: string; fileType?: string; originalFile?: File; previewUrl?: string; waitsFor?: string[] })
   | ({ entityType: 'photo'; action: 'update'; targetId: string; data: UpdateInspectionPhotoDto })
   | ({ entityType: 'photo'; action: 'delete'; targetId: string; expectedUpdatedAt?: string })
   | ({ entityType: 'summary'; action: 'upsert'; data: UpdateInspectionExecutionSummaryDto })
@@ -343,6 +344,41 @@ export const photoQueueKey = async (file: Blob, context: Pick<CreateInspectionPh
   const signature = hex(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()))
   const key = new TextEncoder().encode(JSON.stringify([signature, context.type, context.areaId, context.observationId]))
   return `local-photo-${hex(await crypto.subtle.digest('SHA-256', key)).slice(0, 48)}`
+}
+
+// The hash part of a key. A photo attached again after deleting it adds a suffix to stay distinct.
+const photoKeyStem = (key: string) => key.length >= 60 && key.startsWith('local-photo-') ? key.slice(0, 48) : key
+
+// Attaching a photo again while its deletion is still queued is a new photo, not a repeat of the old one.
+// It waits for that deletion: otherwise the server would match the old copy and then delete it.
+export async function newPhotoIdentity(accountId: string, inspectionId: string, file: Blob, context: Pick<CreateInspectionPhotoDto, 'type' | 'areaId' | 'observationId'>) {
+  const clientId = await photoQueueKey(file, context)
+  const queue = await getPendingQueueItems(accountId, inspectionId)
+  const deletions = queue.filter(item => item.entityType === 'photo' && item.action === 'delete')
+  if (!deletions.length) return { clientId }
+  const db = await dbForAccount(accountId)
+  const mappings = await db.getAll('localIdMappings')
+  // The same photo may have been taken before its area or observation received a server ID.
+  const aliases = (id?: string) => [id, ...mappings.filter(mapping => id && mapping.serverId === id).map(mapping => mapping.localId)]
+  const stems = new Set<string>([photoKeyStem(clientId)])
+  for (const areaId of aliases(context.areaId)) {
+    for (const observationId of aliases(context.observationId)) {
+      if (areaId !== context.areaId || observationId !== context.observationId) {
+        stems.add(photoKeyStem(await photoQueueKey(file, { ...context, areaId, observationId })))
+      }
+    }
+  }
+  const saved = (await db.get('cached_execution_data', inspectionId))?.data.photos ?? []
+  const deletedKeys = (targetId: string) => [targetId, saved.find(photo => photo.id === targetId)?.clientId,
+    ...mappings.filter(mapping => mapping.serverId === targetId).map(mapping => mapping.localId)]
+  const matches = (key?: string | null) => Boolean(key && stems.has(photoKeyStem(key)))
+  const waitsFor = deletions.filter(item => 'targetId' in item && deletedKeys(item.targetId).some(matches)).map(item => item.id)
+  if (!waitsFor.length) return { clientId }
+  const removed = new Set(deletions.flatMap(item => 'targetId' in item ? [item.targetId] : []))
+  const repeated = queue.find(item => item.entityType === 'photo' && item.action === 'create'
+    && matches(item.clientId) && !removed.has(item.clientId))
+  if (repeated && 'clientId' in repeated) return { clientId: repeated.clientId }
+  return { clientId: `${photoKeyStem(clientId).slice(0, 48)}-${Math.random().toString(36).slice(2, 10).padEnd(11, '0')}`, waitsFor }
 }
 
 // Cached inspections list
@@ -756,7 +792,19 @@ export const getPendingQueueCount = async (accountId: string, inspectionId?: str
   return items.length
 }
 
+// Keep the best local version of a synced photo. This is optional: it never holds back the confirmation.
+async function keepSyncedPhoto(accountId: string, item: OfflineSyncItem) {
+  if (item.entityType !== 'photo' || item.action !== 'create') return
+  const file = item.originalFile ?? item.file
+  if (!file) return
+  await withinLocalReadDeadline(archivePhoto(accountId, {
+    key: item.id, inspectionId: item.inspectionId, file, fileName: item.originalFile?.name || item.fileName || 'foto.jpg',
+    caption: item.data.caption, takenAt: item.createdAt, syncedAt: Date.now(),
+  }))
+}
+
 export const acknowledgeSyncItem = async (accountId: string, item: OfflineSyncItem, receipt: SyncReceipt = {}) => {
+  if (receipt.photo) await keepSyncedPhoto(accountId, item).catch(() => undefined)
   const db = await dbForAccount(accountId)
   const tx = db.transaction(['syncQueue', 'localIdMappings', 'cached_execution_data'], 'readwrite')
   const serverId = receipt.area?.id || receipt.observation?.id || receipt.photo?.id

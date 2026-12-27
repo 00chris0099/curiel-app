@@ -16,6 +16,7 @@ import { automaticMetricNote, calculateWallMeasurement, isWallArea, wallMeasurem
 import { syncTransportAvailable } from '../services/connectivity';
 import inspectionService from '../services/inspection.service';
 import { loadFieldExecution } from '../services/fieldExecution.service';
+import { PhonePhotoCopies } from '../components/inspections/PhonePhotoCopies';
 import { saveFieldCapture } from '../services/fieldCapture.service';
 import { downloadPhotoCopy, hasUnsavedPhotos } from '../utils/unsavedPhotos';
 import syncService from '../services/sync.service';
@@ -756,6 +757,7 @@ export const InspectionExecution = () => {
                     <ReportPreparationStatus key={draftScope} inspectionId={id} online={isOnline} />
                 </div>
             )}
+            {id && accountId && <PhonePhotoCopies key={draftScope} accountId={accountId} inspectionId={id} />}
             {sourcePhotos.length > 0 && (
                 <div className="mb-3 flex items-center justify-between gap-2 text-sm">
                     {isOnline ? (

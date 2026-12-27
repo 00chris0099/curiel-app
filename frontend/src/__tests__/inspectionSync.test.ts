@@ -7,6 +7,7 @@ const { api, db } = vi.hoisted(() => ({
         createExecutionArea: vi.fn(),
         createExecutionObservation: vi.fn(),
         createExecutionPhoto: vi.fn(),
+        deletePhoto: vi.fn(),
         updateExecutionSummary: vi.fn(),
         updateExecutionArea: vi.fn(),
         deleteExecutionArea: vi.fn(),
@@ -236,6 +237,30 @@ describe('sincronización de inspecciones', () => {
         } finally { clearUnsavedPhoto('test-recovery') }
         await syncService.syncPendingInspectionChanges('test-account', 'inspection')
         expect(api.completeExecution).toHaveBeenCalledOnce()
+    })
+
+    it('borra la foto anterior antes de enviar la misma foto adjuntada de nuevo', async () => {
+        const order: string[] = []
+        api.deletePhoto.mockImplementation(async () => { order.push('borrar') })
+        api.createExecutionPhoto.mockImplementation(async () => { order.push('crear'); return { photo: { id: 'nueva' } } })
+        queue = [
+            item('borrado', { entityType: 'photo', action: 'delete', targetId: 'anterior', expectedUpdatedAt: 'v1' }),
+            item('foto-nueva', { entityType: 'photo', action: 'create', clientId: 'local-nueva', waitsFor: ['borrado'], data: { type: 'edificio' } }),
+        ]
+        await syncService.syncPendingInspectionChanges('test-account')
+        expect(order).toEqual(['borrar', 'crear'])
+        expect(queue).toEqual([])
+    })
+
+    it('envía la foto preparada cuando el original supera lo que admite el servidor', async () => {
+        const original = new File(['x'], 'original.jpg')
+        Object.defineProperty(original, 'size', { value: 20 * 1024 * 1024 })
+        api.createExecutionPhoto.mockResolvedValue({ photo: { id: 'foto' } })
+        queue = [item('grande', { entityType: 'photo', action: 'create', clientId: 'local-grande', data: { type: 'edificio' },
+            file: new Blob(['reducida'], { type: 'image/jpeg' }), originalFile: original })]
+        await syncService.syncPendingInspectionChanges('test-account')
+        expect(api.createExecutionPhoto).toHaveBeenCalledExactlyOnceWith('inspection', expect.anything(), expect.any(File))
+        expect(queue).toEqual([])
     })
 
     it('dos disparos simultáneos no reenvían las operaciones ya confirmadas', async () => {

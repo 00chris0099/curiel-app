@@ -52,8 +52,20 @@ describe('vista previa liviana de la captura', () => {
         vi.stubGlobal('createImageBitmap', decode);
         const file = png(8000, 6000);
         await expect(createCaptureThumbnail(file)).resolves.toBeUndefined();
-        await expect(prepareInspectionPhoto(file)).rejects.toThrow('demasiada resolución');
+        await expect(prepareInspectionPhoto(png(12000, 9000))).rejects.toThrow('demasiada resolución');
         expect(decode).not.toHaveBeenCalled();
+    });
+
+    it('al guardar reduce una foto de 50 megapíxeles sin rechazarla', async () => {
+        const bitmap = { width: 2400, height: 1807, close: vi.fn() };
+        const decode = vi.fn(async () => bitmap);
+        const context = { fillRect: vi.fn(), translate: vi.fn(), rotate: vi.fn(), drawImage: vi.fn() };
+        const canvas = { width: 0, height: 0, getContext: () => context, toBlob: (done: (value: Blob) => void) => done(new Blob(['reducida'], { type: 'image/jpeg' })) };
+        vi.stubGlobal('createImageBitmap', decode);
+        vi.stubGlobal('document', { createElement: () => canvas });
+        const file = png(8160, 6144);
+        await expect(prepareInspectionPhoto(file)).resolves.toMatchObject({ type: 'image/jpeg' });
+        expect(decode).toHaveBeenCalledExactlyOnceWith(file, { resizeWidth: 2400, resizeQuality: 'medium' });
     });
 
     it('crea automáticamente una miniatura de una captura de 12 MP', async () => {

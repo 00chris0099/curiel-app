@@ -3,6 +3,8 @@ import { PhotoInputError } from './unsavedPhotos'
 const maxPhotoBytes = 10 * 1024 * 1024
 const maxCapturePreviewPixels = 16_000_000
 const maxPhotoDecodePixels = 24_000_000
+// Phones that shoot at 48-50 MP. Only decoded on an explicit save, once the draft is already stored.
+const maxPhotoPixels = 52_000_000
 export const photoGalleryAccept = 'image/jpeg,image/png,image/webp,.heic,.heif'
 
 async function imageType(file: File) {
@@ -173,7 +175,7 @@ export async function prepareInspectionPhoto(file: File, quarterTurns = 0, marks
     const type = await imageType(file)
     if (!type) throw new PhotoInputError('La captura no está en un formato admitido. Usa JPG, PNG o WebP; puedes conservar el original.')
     const size = await dimensions(file)
-    if (size && size.width * size.height > maxPhotoDecodePixels) {
+    if (size && size.width * size.height > maxPhotoPixels) {
         throw new PhotoInputError('Esta foto tiene demasiada resolución para procesarla sin riesgo en el teléfono. Conserva el original y toma otra con menor resolución (por ejemplo, 12 MP) o adjunta una copia más pequeña desde Galería.')
     }
     const oversized = size && size.width * size.height > 12_000_000

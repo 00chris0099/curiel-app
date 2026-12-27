@@ -1,7 +1,7 @@
 import type { CreateInspectionPhotoDto, InspectionObservation, InspectionPhoto, ObservationSeverity } from '../types'
 import { fieldsChanged, photoFields } from '../utils/offlineEdits'
 import { prepareInspectionPhoto, type PhotoPoint } from '../utils/inspectionPhotoInput'
-import { addObservationEditorChanges, createLocalId, getServerIdForLocalId, photoQueueKey } from '../utils/offlineDb'
+import { addObservationEditorChanges, createLocalId, getServerIdForLocalId, newPhotoIdentity } from '../utils/offlineDb'
 import { assertReportText, normalizeReportText } from '../utils/reportTextLimits'
 
 export type CapturePriority = ObservationSeverity | 'informativa'
@@ -77,19 +77,16 @@ export async function saveObservationCapture(accountId: string, inspectionId: st
         })
     }
     if (draft.file && !draft.informativePhoto) {
-        if (draft.file.size > 16 * 1024 * 1024) {
-            throw new Error('La foto original supera 16 MB. Descarga una copia y vuelve a adjuntar una foto más pequeña.')
-        }
         const data: CreateInspectionPhotoDto = {
             type: observationId ? 'observacion' : 'area', areaId, observationId,
             caption: observationId ? undefined : description || 'Evidencia fotográfica',
             isMain: draft.isMain || undefined,
         }
         const file = await prepareInspectionPhoto(draft.file, draft.turns, draft.marks)
-        const clientId = await photoQueueKey(draft.file, data)
+        const { clientId, waitsFor } = await newPhotoIdentity(accountId, inspectionId, draft.file, data)
         items.push({
             inspectionId, entityType: 'photo', action: 'create', data, clientId,
-            file, fileName: file.name, fileType: file.type,
+            file, fileName: file.name, fileType: file.type, waitsFor,
             originalFile: file === draft.file ? undefined : draft.file,
         })
     }
