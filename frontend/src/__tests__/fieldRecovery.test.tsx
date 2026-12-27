@@ -62,8 +62,13 @@ it('edita todas las medidas a la vez, bloquea el exceso y nunca ofrece editar mu
     fireEvent.click(edit);
     expect(screen.getAllByRole('spinbutton')).toHaveLength(2);
     expect(screen.queryByLabelText(/de MUROS Y VANOS/)).toBeNull();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Eliminar area/ })).toBeNull();
     const sala = screen.getByLabelText('Metros cuadrados de SALA');
     const save = screen.getByRole('button', { name: 'Guardar medidas' });
+    fireEvent.keyDown(sala, { key: 'Enter' });
+    expect(screen.getByLabelText('Metros cuadrados de COCINA')).toHaveFocus();
     fireEvent.change(sala, { target: { value: '40.74' } });
     expect(screen.getByRole('alert')).toHaveTextContent(/superan el área declarada por 3[.,]99 m²/);
     expect(save).toBeDisabled();
@@ -77,6 +82,21 @@ it('edita todas las medidas a la vez, bloquea el exceso y nunca ofrece editar mu
     expect(Object.keys(update.mock.calls[0][0])).toEqual(['sala']);
     expect(update.mock.calls[0][0].sala).toMatchObject({ m2: '32', initialM2: '30' });
     await waitFor(() => expect(screen.queryByRole('spinbutton')).toBeNull());
+});
+
+it('siempre muestra el total y al agregar un área solo pide nombre y medida', async () => {
+    const unmeasured = rooms.map(area => ({ ...area, calculatedAreaM2: null }));
+    render(<ModuleAreas accountId="total-visible" inspectionId="total-visible" areas={unmeasured}
+        totalSquareMeters={50} busyAction={null} canEdit getEntitySyncState={() => 'synced'}
+        onCreateDefaultAreas={vi.fn()} onCreateArea={vi.fn()} onUpdateAreas={vi.fn()} onDeleteArea={vi.fn()} />);
+    expect(screen.getByText('Total del inmueble').parentElement).toHaveTextContent('50.00 m²');
+    expect(screen.getAllByRole('button', { name: /Eliminar area/ })).toHaveLength(2);
+    const add = screen.getByRole('button', { name: 'Agregar' });
+    await waitFor(() => expect(add).toBeEnabled());
+    fireEvent.click(add);
+    expect(screen.getByLabelText('Metros cuadrados')).toBeInTheDocument();
+    expect(screen.queryByRole('combobox')).toBeNull();
+    expect(screen.getByText('Total del inmueble')).toBeInTheDocument();
 });
 
 it('la observación métrica es automática según el 12 %, editable y avisa si queda desactualizada', () => {

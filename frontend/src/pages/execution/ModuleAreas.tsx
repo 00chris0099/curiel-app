@@ -1,4 +1,4 @@
-import { memo, useEffect, type FormEvent } from 'react';
+import { memo, useEffect, type FormEvent, type KeyboardEvent } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
 import { type AreaFormState, type AreaMeasurementEdit, emptyAreaForm } from './executionTypes';
 import type { InspectionArea } from '../../types';
@@ -66,7 +66,7 @@ export const ModuleAreas = memo(({
         void newDraft.setValue(previous => previous ? { ...previous, form: patch(previous.form) } : null);
     const editing = canEdit && !!editDraft.value;
     const rows = draftRows(editDraft.value);
-    const setRow = (area: InspectionArea, patch: Partial<Pick<AreaMeasurementEdit, 'name' | 'category' | 'm2'>>) =>
+    const setRow = (area: InspectionArea, patch: Pick<AreaMeasurementEdit, 'm2'>) =>
         void editDraft.setValue(previous => {
             const current = draftRows(previous);
             return { rows: { ...current, [area.id]: { ...(current[area.id] ?? rowFor(area)), ...patch } } };
@@ -100,7 +100,7 @@ export const ModuleAreas = memo(({
     const recorded = calculateWallMeasurement(totalSquareMeters, areas);
     const metric = calculateWallMeasurement(totalSquareMeters, preview);
     const excess = !historical && metric.state === 'excess';
-    const invalidRows = Object.values(rows).some(row => !row.name.trim() || isWallArea(row.name) || !validM2(row.m2));
+    const invalidRows = Object.values(rows).some(row => !validM2(row.m2));
     const newAreaBlocked = reservedName || (excess && countsTowardArea(newArea));
     const wallM2 = historical ? areas.find(area => isWallArea(area.name))?.calculatedAreaM2
         : metric.state === 'ready' ? metric.difference : null;
@@ -116,6 +116,17 @@ export const ModuleAreas = memo(({
         if (!draft || !onUpdateAreas || excess || invalidRows || !await editDraft.flush()) return;
         const present = Object.fromEntries(Object.entries(rows).filter(([id]) => rooms.some(area => area.id === id)));
         if (await onUpdateAreas(present)) await editDraft.clearIfCurrent(draft);
+    };
+
+    // On a phone, Enter goes to the next measure instead of saving half a list.
+    const goToNextMeasure = (event: KeyboardEvent<HTMLInputElement>) => {
+        if (event.key !== 'Enter') return;
+        const inputs = [...event.currentTarget.form!.querySelectorAll<HTMLInputElement>('input[type="number"]')];
+        const next = inputs[inputs.indexOf(event.currentTarget) + 1];
+        if (!next) return;
+        event.preventDefault();
+        next.focus();
+        next.select();
     };
 
     const handleCancelEdit = () => {
@@ -156,13 +167,21 @@ export const ModuleAreas = memo(({
             {!editing && wallStatus}
             {canEdit && !editing && (
                 <div className="flex flex-wrap gap-2">
+                    {onUpdateAreas && rooms.length > 0 && (
+                        <button type="button"
+                            className="btn btn-primary flex min-h-11 items-center justify-center gap-2 text-sm"
+                            disabled={!editDraft.ready || showForm} onClick={() => { void editDraft.setValue({ rows: {} }); }}>
+                            <CustomIcon name="pencil" size="xs" tone="white" />
+                            Editar medidas
+                        </button>
+                    )}
                     <button
                         type="button"
-                        className="btn btn-primary flex items-center justify-center gap-2 text-sm"
+                        className="btn btn-secondary flex min-h-11 items-center justify-center gap-2 text-sm"
                         disabled={!newDraft.ready || showForm}
                         onClick={() => { void newDraft.setValue({ clientId: createLocalId('local-area'), form: emptyAreaForm }); }}
                     >
-                        <CustomIcon name="plus" size="xs" tone="white" />
+                        <CustomIcon name="plus" size="xs" tone="mist" />
                         Agregar
                     </button>
                     <button
@@ -179,14 +198,6 @@ export const ModuleAreas = memo(({
                         <span className="hidden sm:inline">Crear áreas por defecto</span>
                         <span className="sm:hidden">Por defecto</span>
                     </button>
-                    {onUpdateAreas && rooms.length > 0 && (
-                        <button type="button" aria-label="Editar medidas" title="Editar medidas"
-                            className="btn btn-secondary ml-auto flex min-h-11 min-w-11 items-center justify-center gap-2 px-2 text-sm"
-                            disabled={!editDraft.ready || showForm} onClick={() => { void editDraft.setValue({ rows: {} }); }}>
-                            <CustomIcon name="pencil" size="xs" tone="mist" />
-                            <span className="hidden sm:inline">Editar medidas</span>
-                        </button>
-                    )}
                 </div>
             )}
 
@@ -194,22 +205,9 @@ export const ModuleAreas = memo(({
                 <form onSubmit={handleSubmit} className="space-y-3 rounded-2xl border border-dashed border-gray-300 p-3 dark:border-gray-600">
                     <div className="grid grid-cols-1 gap-2">
                         <input className="input uppercase" placeholder="Nombre del área" value={form.name} onChange={(e) => setForm((c) => ({ ...c, name: e.target.value.toUpperCase() }))} required />
-                        {reservedName ? <p role="alert" className="text-sm text-red-700 dark:text-red-300">Muros y vanos ya está incluido y se calcula solo.</p> : <>
-                            <input aria-label="Metros cuadrados" className="input" type="number" inputMode="decimal" min="0.01" step="0.01"
-                                placeholder="Metros cuadrados (m²)" value={form.lengthM} onChange={event => setForm(previous => ({ ...previous, lengthM: event.target.value, widthM: '1' }))} />
-                            <label className="block text-xs">
-                                Cómo cuenta en el área del inmueble
-                                <select className="input mt-1 text-sm" value={['anexo', 'metraje del inmueble'].includes(form.category) ? form.category : ''}
-                                    onChange={event => {
-                                        const category = event.target.value;
-                                        setForm(previous => ({ ...previous, category: category || 'interior' }));
-                                    }}>
-                                    <option value="">Según el nombre (cocheras y depósitos se excluyen)</option>
-                                    <option value="metraje del inmueble">Incluido en el área declarada</option>
-                                    <option value="anexo">Fuera del área declarada</option>
-                                </select>
-                            </label>
-                        </>}
+                        {reservedName ? <p role="alert" className="text-sm text-red-700 dark:text-red-300">Muros y vanos ya está incluido y se calcula solo.</p>
+                            : <input aria-label="Metros cuadrados" className="input" type="number" inputMode="decimal" min="0.01" step="0.01"
+                                placeholder="Metros cuadrados (m²)" value={form.lengthM} onChange={event => setForm(previous => ({ ...previous, lengthM: event.target.value, widthM: '1' }))} />}
                     </div>
                     <div className="flex gap-2">
                         <button type="submit" className="btn btn-primary text-sm" disabled={busyAction === 'create-area' || newAreaBlocked}>Guardar</button>
@@ -231,29 +229,14 @@ export const ModuleAreas = memo(({
                             const syncState = getEntitySyncState('area', area.id);
                             const detail = [syncState === 'pending' && 'Pendiente sync', syncState === 'failed' && 'Error sync',
                                 !historical && !countsTowardArea(area) && 'Fuera del área declarada'].filter(Boolean).join(' · ');
-                            const optional = !countsTowardArea(area) || ['anexo', 'metraje del inmueble'].includes(area.category);
                             return editing ? (
-                                <li key={area.id} className="space-y-1 px-2 py-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <input aria-label={`Nombre de ${area.name}`} className="input min-w-0 flex-1 px-2 text-xs uppercase" value={row.name}
-                                            aria-invalid={!row.name.trim() || isWallArea(row.name)}
-                                            onChange={event => setRow(area, { name: event.target.value.toUpperCase() })} />
-                                        <input aria-label={`Metros cuadrados de ${area.name}`} className="input w-20 shrink-0 px-2 text-right text-sm"
-                                            type="number" inputMode="decimal" min="0.01" step="0.01" placeholder="m²" value={row.m2}
+                                <li key={area.id} className="px-3 py-1.5">
+                                    <div className="flex items-center gap-3">
+                                        <label htmlFor={`m2-${area.id}`} className="min-w-0 flex-1 break-words text-sm font-semibold text-gray-900 dark:text-white">{row.name}</label>
+                                        <input id={`m2-${area.id}`} aria-label={`Metros cuadrados de ${area.name}`} className="input w-28 shrink-0 px-2 text-right text-base"
+                                            type="number" enterKeyHint="next" onKeyDown={goToNextMeasure} inputMode="decimal" min="0.01" step="0.01" placeholder="m²" value={row.m2}
                                             aria-invalid={!validM2(row.m2)} onChange={event => setRow(area, { m2: event.target.value })} />
-                                        <button type="button" onClick={() => onDeleteArea(area)} disabled={busyAction === `delete-area-${area.id}`}
-                                            className="flex size-11 shrink-0 items-center justify-center rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
-                                            aria-label={`Eliminar area ${area.name}`}>
-                                            <CustomIcon name="trash" size="xs" tone="rose" />
-                                        </button>
                                     </div>
-                                    {optional && (
-                                        <label className="flex min-h-11 items-center gap-2 px-1 text-xs">
-                                            <input type="checkbox" checked={countsTowardArea(row)}
-                                                onChange={event => setRow(area, { category: event.target.checked ? 'metraje del inmueble' : 'anexo' })} />
-                                            Cuenta en el área declarada
-                                        </label>
-                                    )}
                                 </li>
                             ) : (
                                 <li key={area.id} className="flex min-h-12 items-center gap-3 px-3 py-2">
@@ -265,6 +248,13 @@ export const ModuleAreas = memo(({
                                     <span className="shrink-0 text-sm font-bold text-gray-700 dark:text-gray-200">
                                         {area.calculatedAreaM2 != null ? `${Number(area.calculatedAreaM2).toFixed(2)} m²` : 'Sin medir'}
                                     </span>
+                                    {canEdit && !historical && (
+                                        <button type="button" onClick={() => onDeleteArea(area)} disabled={busyAction === `delete-area-${area.id}`}
+                                            className="flex size-11 shrink-0 items-center justify-center rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20"
+                                            aria-label={`Eliminar area ${area.name}`}>
+                                            <CustomIcon name="trash" size="xs" tone="rose" />
+                                        </button>
+                                    )}
                                 </li>
                             );
                         })}
@@ -277,14 +267,14 @@ export const ModuleAreas = memo(({
                             <span className="shrink-0 text-sm font-bold text-gray-700 dark:text-gray-200">{wallM2 != null ? `${Number(wallM2).toFixed(2)} m²` : '—'}</span>
                         </li>
                         <li className="flex items-center justify-between px-3 py-2 text-sm font-bold">
-                            <span>{historical ? 'Total registrado' : recorded.state === 'ready' ? 'Total del inmueble' : 'Ambientes medidos'}</span>
+                            <span>{historical ? 'Total registrado' : recorded.total !== null ? 'Total del inmueble' : 'Ambientes medidos'}</span>
                             <span>{(historical ? registeredTotal ?? areas.reduce((sum, area) => sum + (area.calculatedAreaM2 ?? 0), 0)
-                                : recorded.state === 'ready' ? recorded.total! : recorded.measured).toFixed(2)} m²</span>
+                                : recorded.total ?? recorded.measured).toFixed(2)} m²</span>
                         </li>
                     </ul>
                     {editing && (
                         <div className="sticky bottom-0 space-y-2 border-t border-gray-200 bg-white py-3 dark:border-gray-700 dark:bg-gray-900">
-                            {invalidRows && <p role="alert" className="text-sm text-red-700 dark:text-red-300">Cada área necesita un nombre propio y una medida mayor que cero (o vacía si aún no la mides).</p>}
+                            {invalidRows && <p role="alert" className="text-sm text-red-700 dark:text-red-300">Cada medida debe ser mayor que cero. Déjala vacía si aún no la tienes.</p>}
                             {wallStatus}
                             <div className="flex gap-2">
                                 <button type="submit" className="btn btn-primary min-h-11 flex-1 text-sm disabled:cursor-not-allowed disabled:opacity-50" disabled={excess || invalidRows || busyAction === 'update-areas'}>Guardar medidas</button>
