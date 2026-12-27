@@ -15,7 +15,7 @@ import { isInspectionUnavailable } from '../services/fieldExecution.service';
 import { useAuthStore } from '../store/authStore';
 import type { DepartmentInspectionMetadata, Inspection, InspectionArea, InspectionStatus, UpdateInspectionStatusDto } from '../types';
 import { inspectionStatusIconMap } from '../utils/iconSystem';
-import { canGenerateInspectionReport } from '../utils/inspectionPermissions';
+import { canCreateInspection, canGenerateInspectionReport } from '../utils/inspectionPermissions';
 import syncService from '../services/sync.service';
 import { getInspectionLocationLabel, getInspectorName, parseDepartmentInspectionNotes, buildDepartmentInspectionNotes } from '../utils/inspectionMetadata';
 import { saveCachedInspectionDetail, getCachedInspectionDetail, forgetExecutionSnapshot, getExecutionWorkspace, mergeExecutionWithQueue, cacheDeclaredAreaUpdate } from '../utils/offlineDb';
@@ -124,15 +124,10 @@ export const InspectionDetail = () => {
                     schema: 'department-inspection-v1',
                     serviceType: 'General',
                     scheduledTime: '09:00',
-                    contactChannel: 'WhatsApp',
                     district: districtOptions.find(district => district === inspection.state) ?? 'Otro',
                     exactAddress: inspection.address,
                     propertyType: 'Departamento',
                     apartmentNumber: '---',
-                    propertyCondition: 'Usado',
-                    reviewPoints: [],
-                    priority: 'Normal',
-                    technicalReport: 'Sí',
                 }),
                 squareMeters: calculateWallMeasurement(squareMetersInput, []).total!,
             };
@@ -293,9 +288,12 @@ export const InspectionDetail = () => {
     const canDownloadReport = canGenerateInspectionReport(inspection, user || null);
     const canReissueReport = inspection.status === 'finalizada' && canDownloadReport && (isMasterAdmin || userRole === 'admin' || userRole === 'arquitecto');
 
+    const contactPhone = inspection.clientPhone || inspection.client?.phone;
+    const contactEmail = inspection.clientEmail || inspection.client?.email;
+    const visit = parseDepartmentInspectionNotes(inspection.notes).metadata;
     const clientDisplayName = inspection.client
-        ? (inspection.client.razonSocial || `${inspection.client.firstName || ''} ${inspection.client.lastName || ''}`.trim() || 'Cliente no registrado')
-        : 'Cliente no registrado';
+        ? (inspection.client.razonSocial || `${inspection.client.firstName || ''} ${inspection.client.lastName || ''}`.trim() || inspection.clientName || 'Cliente no registrado')
+        : inspection.clientName || 'Cliente no registrado';
 
     // Calculate current step index for workflow bar
     const currentStepIndex = workflowSteps.findIndex(s => s.key === inspection.status);
@@ -336,6 +334,15 @@ export const InspectionDetail = () => {
                         >
                             <CustomIcon name="clipboard-check" size="xs" tone="white" />
                             <span>Ver informe</span>
+                        </button>
+                    )}
+                    {canCreateInspection(user) && (
+                        <button
+                            type="button"
+                            onClick={() => navigate(`/inspections/create?duplicar=${inspection.id}`)}
+                            className="btn btn-secondary flex min-h-11 w-full items-center justify-center text-sm sm:w-auto"
+                        >
+                            Duplicar
                         </button>
                     )}
                 </div>
@@ -413,9 +420,9 @@ export const InspectionDetail = () => {
                                 <CustomIcon name="buildings" size="xs" tone="mist" />
                                 Detalle del Cliente y Proyecto
                             </h3>
-                            <span className="rounded bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-600 dark:bg-gray-800 dark:text-gray-300">
-                                {inspection.client?.documentType?.toUpperCase() || 'DNI'}
-                            </span>
+                            {inspection.client?.documentType && <span className="rounded bg-gray-100 px-2 py-0.5 text-[10px] font-semibold text-gray-600 dark:bg-gray-800 dark:text-gray-300">
+                                {inspection.client.documentType.toUpperCase()}
+                            </span>}
                         </div>
 
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -430,10 +437,10 @@ export const InspectionDetail = () => {
                             <div>
                                 <p className="text-xs font-medium text-gray-400 dark:text-gray-500">Contacto Directo</p>
                                 <div className="mt-1 flex items-center gap-2">
-                                    <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{inspection.client?.phone || 'Sin teléfono'}</p>
-                                    {inspection.client?.phone && (
+                                    <p className="text-sm font-medium text-gray-800 dark:text-gray-200">{contactPhone || 'Sin teléfono'}</p>
+                                    {contactPhone && (
                                         <a
-                                            href={`https://wa.me/51${inspection.client.phone.replace(/\D/g, '')}`}
+                                            href={`https://wa.me/51${contactPhone.replace(/\D/g, '').replace(/^51(?=\d{9}$)/, '')}`}
                                             target="_blank"
                                             rel="noopener noreferrer"
                                             className="rounded-md bg-emerald-50 px-2 py-1 text-[11px] font-bold text-emerald-600 hover:bg-emerald-100 dark:bg-emerald-900/30 dark:text-emerald-400"
@@ -442,8 +449,8 @@ export const InspectionDetail = () => {
                                         </a>
                                     )}
                                 </div>
-                                {inspection.client?.email && (
-                                    <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{inspection.client.email}</p>
+                                {contactEmail && (
+                                    <p className="text-xs text-gray-500 dark:text-gray-400 truncate">{contactEmail}</p>
                                 )}
                             </div>
 
@@ -458,6 +465,20 @@ export const InspectionDetail = () => {
                                     {new Date(inspection.scheduledDate).toLocaleString('es-PE', { dateStyle: 'full', timeStyle: 'short' })}
                                 </p>
                             </div>
+
+                            {visit?.arrivalReference && (
+                                <div>
+                                    <p className="text-xs font-medium text-gray-400 dark:text-gray-500">Referencia de llegada</p>
+                                    <p className="mt-0.5 text-sm font-medium text-gray-800 dark:text-gray-200">{visit.arrivalReference}</p>
+                                </div>
+                            )}
+
+                            {visit?.observations && (
+                                <div>
+                                    <p className="text-xs font-medium text-gray-400 dark:text-gray-500">Notas para el inspector</p>
+                                    <p className="mt-0.5 whitespace-pre-wrap break-words text-sm font-medium text-gray-800 dark:text-gray-200">{visit.observations}</p>
+                                </div>
+                            )}
 
                             <div id="area-declarada">
                                 <div className="flex items-center justify-between">

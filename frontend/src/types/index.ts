@@ -199,6 +199,22 @@ export type LimaDistrict =
     | 'Chorrillos'
     | 'San Miguel'
     | 'Cercado de Lima'
+    | 'Ate'
+    | 'Breña'
+    | 'Comas'
+    | 'El Agustino'
+    | 'Independencia'
+    | 'La Victoria'
+    | 'Los Olivos'
+    | 'Rímac'
+    | 'San Juan de Lurigancho'
+    | 'San Juan de Miraflores'
+    | 'San Luis'
+    | 'San Martín de Porres'
+    | 'Santa Anita'
+    | 'Surquillo'
+    | 'Villa El Salvador'
+    | 'Villa María del Triunfo'
     | 'Otro';
 export type PropertyType = 'Departamento' | 'Dúplex' | 'Penthouse';
 export type YesNoOption = 'Sí' | 'No';
@@ -224,18 +240,19 @@ export interface DepartmentInspectionMetadata {
     schema: 'department-inspection-v1';
     serviceType: DepartmentServiceType;
     scheduledTime: string;
-    contactChannel: ContactChannel;
+    // Optional fields without a form control only exist in older inspections.
+    contactChannel?: ContactChannel;
     district: LimaDistrict;
     exactAddress: string;
     buildingName?: string;
     arrivalReference?: string;
     propertyType: PropertyType;
     apartmentNumber: string;
-    propertyCondition: PropertyCondition;
-    reviewPoints: ReviewPoint[];
+    propertyCondition?: PropertyCondition;
+    reviewPoints?: ReviewPoint[];
     reviewPointOther?: string;
-    priority: InspectionPriority;
-    technicalReport: YesNoOption;
+    priority?: InspectionPriority;
+    technicalReport?: YesNoOption;
     observations?: string;
     squareMeters?: number | string;
 }

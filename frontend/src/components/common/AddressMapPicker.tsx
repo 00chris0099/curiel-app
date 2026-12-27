@@ -12,6 +12,9 @@ export interface AddressMapPickerProps {
     placeholder?: string;
     required?: boolean;
     className?: string;
+    id?: string;
+    /** Hides coordinates and keeps the map closed until it is asked for. */
+    compact?: boolean;
 }
 
 interface NominatimResult {
@@ -69,8 +72,11 @@ export const AddressMapPicker: React.FC<AddressMapPickerProps> = ({
     label = 'Dirección',
     placeholder = 'Ingresa una dirección o selecciona en el mapa...',
     required = false,
-    className = ''
+    className = '',
+    id,
+    compact = false
 }) => {
+    const [showMap, setShowMap] = useState(!compact);
     const [inputValue, setInputValue] = useState(address || '');
     const [suggestions, setSuggestions] = useState<NominatimResult[]>([]);
     const [isSearching, setIsSearching] = useState(false);
@@ -98,6 +104,7 @@ export const AddressMapPicker: React.FC<AddressMapPickerProps> = ({
 
     // Load Leaflet JS/CSS dynamically if not present
     useEffect(() => {
+        if (!showMap) return;
         if ((window as any).L) {
             setIsLeafletReady(true);
             return;
@@ -126,7 +133,7 @@ export const AddressMapPicker: React.FC<AddressMapPickerProps> = ({
         } else {
             existingJs.addEventListener('load', () => setIsLeafletReady(true));
         }
-    }, []);
+    }, [showMap]);
 
     // Reverse geocode lat/lng to address string
     const reverseGeocode = useCallback(async (lat: number, lng: number) => {
@@ -286,12 +293,13 @@ export const AddressMapPicker: React.FC<AddressMapPickerProps> = ({
         <div className={`space-y-4 ${className}`}>
             {/* Address Input Field with Autocomplete */}
             <div className="relative">
-                <label className="mb-1.5 block text-sm font-semibold text-slate-800 dark:text-slate-200">
+                <label htmlFor={id} className="mb-1.5 block text-sm font-semibold text-slate-800 dark:text-slate-200">
                     {label} {required && <span className="text-red-500">*</span>}
                 </label>
                 <div className="relative flex items-center">
                     <MapPin className="absolute left-3.5 h-5 w-5 text-slate-400" />
                     <input
+                        id={id}
                         type="text"
                         value={inputValue}
                         onChange={(e) => handleAddressInput(e.target.value)}
@@ -324,8 +332,14 @@ export const AddressMapPicker: React.FC<AddressMapPickerProps> = ({
                 )}
             </div>
 
+            {!showMap && (
+                <button type="button" onClick={() => setShowMap(true)} className="min-h-11 text-sm font-semibold text-primary-700 dark:text-primary-400">
+                    Ubicar en el mapa
+                </button>
+            )}
+
             {/* Coordinates Fields (Latitud & Longitud) */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            {!compact && <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
                     <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">
                         Latitud
@@ -356,10 +370,10 @@ export const AddressMapPicker: React.FC<AddressMapPickerProps> = ({
                         className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs text-slate-900 dark:text-white focus:border-amber-500 focus:outline-none focus:ring-1 focus:ring-amber-500"
                     />
                 </div>
-            </div>
+            </div>}
 
             {/* Interactive Leaflet Map Container */}
-            <div className="relative rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-inner">
+            {showMap && <div className="relative rounded-xl border border-slate-200 dark:border-slate-800 overflow-hidden shadow-inner">
                 <div
                     ref={mapContainerRef}
                     className="h-52 w-full bg-slate-100 dark:bg-slate-800 z-10"
@@ -370,7 +384,7 @@ export const AddressMapPicker: React.FC<AddressMapPickerProps> = ({
                         <span>Haz clic o arrastra el marcador para ubicar la dirección en el mapa.</span>
                     </span>
                 </div>
-            </div>
+            </div>}
         </div>
     );
 };

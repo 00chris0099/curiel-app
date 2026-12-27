@@ -57,18 +57,3 @@ export const getAreaCategoryIcon = (category?: string, areaName?: string): Custo
 
     return 'rooms';
 };
-
-export const getReviewPointIcon = (label: string): CustomIconName => {
-    const value = label.toLowerCase();
-
-    if (value.includes('humedad') || value.includes('filtraciones') || value.includes('grietas') || value.includes('fisuras')) return 'warning';
-    if (value.includes('eléctricas') || value.includes('electricas')) return 'wrench';
-    if (value.includes('sanitarias')) return 'bath';
-    if (value.includes('pisos') || value.includes('acabados')) return 'ruler';
-    if (value.includes('puertas') || value.includes('ventanas')) return 'door';
-    if (value.includes('cocina')) return 'utensils';
-    if (value.includes('baños') || value.includes('banos')) return 'bath';
-    if (value.includes('balc') || value.includes('terraza')) return 'house';
-
-    return 'note-pencil';
-};
