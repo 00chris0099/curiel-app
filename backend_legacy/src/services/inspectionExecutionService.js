@@ -25,7 +25,7 @@ const defaultAreas = [
 
 class InspectionExecutionService {
     constructor() {
-        this._defaultConsideracionCache = null;
+        this._retiredDefaultTextCache = null;
     }
 
     async getExecutionData(inspectionId, userId, userRole, isMasterAdmin = false) {
@@ -61,7 +61,7 @@ class InspectionExecutionService {
     }
 
     async createDefaultAreas(inspectionId, userId, userRole, isMasterAdmin = false) {
-        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx) => {
             const existingAreas = await tx.inspectionArea.findMany({
                 where: { inspectionId },
                 select: { name: true, sortOrder: true }
@@ -85,7 +85,7 @@ class InspectionExecutionService {
                 ? (await tx.inspectionArea.createMany({ data: areasToCreate, skipDuplicates: true })).count
                 : 0;
 
-            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+            const summary = await this._refreshLockedSummary(tx, inspectionId);
 
             return {
                 createdCount,
@@ -96,7 +96,7 @@ class InspectionExecutionService {
     }
 
     async createArea(inspectionId, areaData, userId, userRole, isMasterAdmin = false) {
-        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx) => {
             const maxResult = await tx.inspectionArea.aggregate({
                 _max: { sortOrder: true },
                 where: { inspectionId }
@@ -124,7 +124,7 @@ class InspectionExecutionService {
                 sortOrder: areaData.sortOrder ?? ((maxResult._max.sortOrder || 0) + 1)
             });
 
-            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+            const summary = await this._refreshLockedSummary(tx, inspectionId);
 
             return {
                 area: this._serializeArea(await this._getAreaOrThrow(area.id, inspectionId, tx)),
@@ -134,7 +134,7 @@ class InspectionExecutionService {
     }
 
     async updateArea(inspectionId, areaId, areaData, userId, userRole, isMasterAdmin = false) {
-        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx) => {
             const current = await this._getAreaOrThrow(areaId, inspectionId, tx);
             const walls = isWallArea(current.name);
             if (areaData.name !== undefined && isWallArea(areaData.name) !== walls) {
@@ -163,7 +163,7 @@ class InspectionExecutionService {
                 data
             });
 
-            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+            const summary = await this._refreshLockedSummary(tx, inspectionId);
 
             return {
                 area: this._serializeArea(await this._getAreaOrThrow(areaId, inspectionId, tx)),
@@ -173,7 +173,7 @@ class InspectionExecutionService {
     }
 
     async deleteArea(inspectionId, areaId, userId, userRole, isMasterAdmin = false, expectedUpdatedAt) {
-        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx) => {
             const current = await this._getAreaOrThrow(areaId, inspectionId, tx);
             if (isWallArea(current.name) && (await this._orderedAreas(tx, inspectionId)).find(area => isWallArea(area.name))?.id === current.id) {
                 throw new AppError('Muros y vanos se calcula automáticamente y no se puede eliminar.', 422, 'WALL_AREA_RESERVED');
@@ -190,7 +190,7 @@ class InspectionExecutionService {
             }
 
             const area = await tx.inspectionArea.delete({ where: { id: areaId } });
-            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+            const summary = await this._refreshLockedSummary(tx, inspectionId);
 
             return {
                 area: this._serializeArea(area),
@@ -200,7 +200,7 @@ class InspectionExecutionService {
     }
 
     async createObservation(inspectionId, observationData, userId, userRole, isMasterAdmin = false) {
-        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx) => {
             await this._getAreaOrThrow(observationData.areaId, inspectionId, tx);
             // A previously accepted sync key remains replayable after limits change.
             const accepted = observationData.syncKey && reportTextIssues(observationText, observationData).length
@@ -224,7 +224,7 @@ class InspectionExecutionService {
                 createdBy: userId
             });
 
-            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+            const summary = await this._refreshLockedSummary(tx, inspectionId);
 
             return {
                 observation: this._serializeObservation(observation),
@@ -234,7 +234,7 @@ class InspectionExecutionService {
     }
 
     async updateObservation(inspectionId, observationId, observationData, userId, userRole, isMasterAdmin = false) {
-        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx) => {
             const current = await this._getObservationOrThrow(observationId, inspectionId, tx);
 
             if (observationData.areaId) {
@@ -259,7 +259,7 @@ class InspectionExecutionService {
                 await tx.photo.updateMany({ where: { inspectionId, observationId }, data: { areaId: data.areaId } });
             }
 
-            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+            const summary = await this._refreshLockedSummary(tx, inspectionId);
 
             return {
                 observation: this._serializeObservation(observation),
@@ -269,7 +269,7 @@ class InspectionExecutionService {
     }
 
     async deleteObservation(inspectionId, observationId, userId, userRole, isMasterAdmin = false, expectedUpdatedAt) {
-        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx) => {
             const observation = await this._getObservationOrThrow(observationId, inspectionId, tx);
             assertExecutionRevision(observation, expectedUpdatedAt);
 
@@ -280,7 +280,7 @@ class InspectionExecutionService {
 
             await tx.inspectionObservation.delete({ where: { id: observationId } });
 
-            const summary = await this._refreshLockedSummary(tx, inspectionId, defaults);
+            const summary = await this._refreshLockedSummary(tx, inspectionId);
 
             return {
                 observation: this._serializeObservation(observation),
@@ -329,7 +329,6 @@ class InspectionExecutionService {
             throw new AppError('Selecciona el área a la que pertenece la foto', 400, 'AREA_REQUIRED');
         }
 
-        const defaults = await this._getDefaultConsideracion();
         const photo = await persistInspectionPhoto({
             inspectionId,
             areaId,
@@ -353,9 +352,7 @@ class InspectionExecutionService {
             }
             const saved = await tx.photo.create({ data });
             if (data.isMain && areaId) await this._unsetMainPhotosExcept(inspectionId, areaId, saved.id, tx);
-            await tx.inspectionSummary.upsert({ where: { inspectionId }, create: {
-                inspectionId, generalConclusion: defaults,
-            }, update: {} });
+            await tx.inspectionSummary.upsert({ where: { inspectionId }, create: { inspectionId }, update: {} });
             return saved;
         }), original);
 
@@ -414,8 +411,8 @@ class InspectionExecutionService {
         if (summaryData.reportStatus === 'aprobado' && !['admin', 'arquitecto'].includes(userRole) && !isMasterAdmin) {
             throw new AppError('Solo admin o arquitecto pueden aprobar el informe', 403, 'FORBIDDEN');
         }
-        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx, defaults) => {
-            const current = await this._refreshLockedSummary(tx, inspectionId, defaults);
+        return this._editExecution(inspectionId, userId, userRole, isMasterAdmin, async (tx) => {
+            const current = await this._refreshLockedSummary(tx, inspectionId);
             const data = {};
             assertReportTextLimits(summaryText, summaryData, current);
             for (const key of ['generalConclusion', 'finalRecommendations', 'metricNotes', 'reportStatus']) {
@@ -459,17 +456,16 @@ class InspectionExecutionService {
     }
 
     async _editExecution(inspectionId, userId, userRole, isMasterAdmin, edit) {
-        const defaults = await this._getDefaultConsideracion();
         return prisma.inspecciones.$transaction(async tx => {
             await this._lockInspection(tx, inspectionId);
             this._assertInspectionEditable(await this._getInspectionWithAccess(inspectionId, userId, userRole, isMasterAdmin, tx), userRole, isMasterAdmin);
-            return edit(tx, defaults);
+            return edit(tx);
         });
     }
 
-    async _refreshLockedSummary(tx, inspectionId, defaults) {
+    async _refreshLockedSummary(tx, inspectionId) {
         const measurement = await this._recalculateMurosYVanosArea(inspectionId, tx);
-        return this._recalculateSummary(inspectionId, tx, defaults, measurement);
+        return this._recalculateSummary(inspectionId, tx, measurement);
     }
 
     async completeInspection(inspectionId, payload, userId, userRole, isMasterAdmin = false, statusChange) {
@@ -479,7 +475,7 @@ class InspectionExecutionService {
             );
             this._assertInspectionEditable(inspection, userRole, isMasterAdmin);
         }
-        const defaults = await this._getDefaultConsideracion();
+        const retiredText = await this._getRetiredDefaultText();
         const result = await prisma.inspecciones.$transaction(async (tx) => {
             await this._lockInspection(tx, inspectionId);
             const current = await this._getInspectionWithAccess(
@@ -513,16 +509,16 @@ class InspectionExecutionService {
                 if (payload[key] !== undefined) this._assertExpectedSummary(storedSummary, key, payload.expected?.[key], textFor(key));
             }
             const recordedConclusion = payload.generalConclusion === undefined
-                ? storedSummary?.generalConclusion ?? (storedSummary ? null : defaults)
+                ? storedSummary?.generalConclusion
                 : textFor('generalConclusion');
             const finalRecommendations = payload.finalRecommendations === undefined
                 ? storedSummary?.finalRecommendations
                 : textFor('finalRecommendations');
             const evidence = await readEvidence(tx, inspectionId);
-            // The default text says nothing about this inspection, so it does not count as a written conclusion.
-            const written = recordedConclusion?.trim() && recordedConclusion.trim() !== defaults?.trim();
+            // Older inspections may still carry the retired default text; it does not count as a written conclusion.
+            const written = recordedConclusion?.trim() && recordedConclusion.trim() !== retiredText;
             const generalConclusion = written ? recordedConclusion : evidence.general;
-            await this._recalculateSummary(inspectionId, tx, defaults, measurement);
+            await this._recalculateSummary(inspectionId, tx, measurement);
 
             const canApprove = isMasterAdmin || ['admin', 'arquitecto'].includes(userRole);
             const requestedStatus = payload.reportStatus || storedSummary?.reportStatus;
@@ -678,7 +674,7 @@ class InspectionExecutionService {
     }
 
     async refreshAreaMeasurements(inspectionId, tx) {
-        return this._refreshLockedSummary(tx, inspectionId, await this._getDefaultConsideracion());
+        return this._refreshLockedSummary(tx, inspectionId);
     }
 
     async confirmWallMeasurement(inspectionId, userId, tx) {
@@ -700,7 +696,7 @@ class InspectionExecutionService {
         return measurement;
     }
 
-    async _recalculateSummary(inspectionId, db, defaultConsideracion, measurement) {
+    async _recalculateSummary(inspectionId, db, measurement) {
         const observations = await db.inspectionObservation.findMany({
             where: { inspectionId }, select: { severity: true }
         });
@@ -714,24 +710,24 @@ class InspectionExecutionService {
         };
         const summary = await db.inspectionSummary.upsert({
             where: { inspectionId },
-            create: { inspectionId, ...counts, ...(defaultConsideracion ? { generalConclusion: defaultConsideracion } : {}) },
+            create: { inspectionId, ...counts },
             update: counts
         });
         return summary;
     }
 
-    async _getDefaultConsideracion() {
+    async _getRetiredDefaultText() {
         const now = Date.now();
-        if (this._defaultConsideracionCache && now - this._defaultConsideracionCache.ts < 60 * 1000) {
-            return this._defaultConsideracionCache.value;
+        if (this._retiredDefaultTextCache && now - this._retiredDefaultTextCache.ts < 60 * 1000) {
+            return this._retiredDefaultTextCache.value;
         }
         try {
             const rows = await prisma.admin.$queryRawUnsafe(
                 `SELECT value FROM admin_settings WHERE key = 'default_consideracion'`
             );
             const value = rows && rows.length > 0 ? String(rows[0].value || '') : '';
-            this._defaultConsideracionCache = { value: value.trim() || null, ts: now };
-            return this._defaultConsideracionCache.value;
+            this._retiredDefaultTextCache = { value: value.trim() || null, ts: now };
+            return this._retiredDefaultTextCache.value;
         } catch (error) {
             return null;
         }

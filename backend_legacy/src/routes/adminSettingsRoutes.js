@@ -40,17 +40,6 @@ router.delete('/signature', asyncHandler(async (req, res) => {
     res.json({ success: true, message: 'Firma eliminada correctamente' });
 }));
 
-router.get('/consideracion', asyncHandler(async (req, res) => {
-    const result = await adminSettingsService.getDefaultConsideracion();
-    res.json({ success: true, data: result });
-}));
-
-router.put('/consideracion', asyncHandler(async (req, res) => {
-    const text = String(req.body?.text ?? '');
-    const result = await adminSettingsService.setDefaultConsideracion(text);
-    res.json({ success: true, data: result, message: 'Consideración por defecto actualizada correctamente' });
-}));
-
 const masterOnly = (req, _res, next) => next(req.isMasterAdmin ? undefined
     : new AppError('Solo el superadministrador puede ver o cambiar estos datos', 403, 'MASTER_ADMIN_REQUIRED'));
 

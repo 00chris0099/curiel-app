@@ -67,7 +67,7 @@ import { ModuleFotoPlano } from './execution/ModuleFotoPlano';
 import { ModuleAreas } from './execution/ModuleAreas';
 import { ModuleObsMetrica } from './execution/ModuleObsMetrica';
 import { ModuleObservaciones } from './execution/ModuleObservaciones';
-import { ModuleConsideraciones } from './execution/ModuleConsideraciones';
+import { ModuleConclusion } from './execution/ModuleConclusion';
 
 type CompletionBlocker = {
     key: string;
@@ -535,7 +535,7 @@ export const InspectionExecution = () => {
             const { excess, limit } = reportTextState(kind, reportDraftTexts[field], savedReportTexts[field]);
             blockers.push({ key: `report-text-${field}`, title: label,
                 hint: `Sobran ${excess} caracteres (máximo ${limit}). Tu borrador se conserva.`,
-                action: 'Corregir texto', open: () => setActiveModule(field === 'metricNotes' ? 'obs_metrica' : 'consideraciones') });
+                action: 'Corregir texto', open: () => setActiveModule(field === 'metricNotes' ? 'obs_metrica' : 'conclusion') });
         }
         const workspace = await getExecutionWorkspace(accountId, id);
         const latest = workspace.snapshot ? mergeExecutionWithQueue(workspace.snapshot.data, workspace.queue) : null;
@@ -717,7 +717,7 @@ export const InspectionExecution = () => {
         { id: 'areas', title: 'Áreas', icon: 'rooms', count: areas.length },
         { id: 'obs_metrica', title: 'Obs. Métrica', icon: 'note-pencil', count: (metricDraft ?? summary?.metricNotes) ? 1 : 0 },
         { id: 'observaciones', title: 'Observaciones', icon: 'rooms', count: observations.filter((o) => o.areaId !== 'metrico' && o.areaId !== 'consideraciones').length },
-        { id: 'consideraciones', title: 'Consideraciones', icon: 'note-pencil', count: 0 },
+        { id: 'conclusion', title: 'Conclusión', icon: 'note-pencil', count: 0 },
     ];
 
     return (
@@ -883,7 +883,7 @@ export const InspectionExecution = () => {
                         onDeletePhoto={handleDeletePhoto}
                         onSetMainPhoto={handleSetMainPhoto}
                     />
-                    <ModuleConsideraciones
+                    <ModuleConclusion
                         summaryForm={summaryForm}
                         savedConclusion={savedReportTexts.generalConclusion}
                         busyAction={busyAction}

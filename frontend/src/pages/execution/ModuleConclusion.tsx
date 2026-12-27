@@ -4,7 +4,7 @@ import { ReportTextFeedback } from '../../components/ReportTextFeedback';
 import { reportTextState } from '../../utils/reportTextLimits';
 import type { SummaryFormState } from './executionTypes';
 
-type ModuleConsideracionesProps = {
+type ModuleConclusionProps = {
     summaryForm: SummaryFormState;
     savedConclusion?: string | null;
     busyAction: string | null;
@@ -13,14 +13,14 @@ type ModuleConsideracionesProps = {
     onSaveSummary: () => void;
 };
 
-export const ModuleConsideraciones = memo(({
+export const ModuleConclusion = memo(({
     summaryForm,
     savedConclusion,
     busyAction,
     canEdit,
     onSummaryChange,
     onSaveSummary,
-}: ModuleConsideracionesProps) => {
+}: ModuleConclusionProps) => {
     const conclusionInvalid = reportTextState('conclusion', summaryForm.generalConclusion, savedConclusion).invalid;
     return (
     <div className="space-y-3">
@@ -28,7 +28,7 @@ export const ModuleConsideraciones = memo(({
         <AutoResizeTextarea id="inspection-conclusion" reportTextKind="conclusion"
             value={summaryForm.generalConclusion}
             onChange={(value) => onSummaryChange((current) => ({ ...current, generalConclusion: value }))}
-            placeholder="Si la dejas vacía, se preparará un resumen con las observaciones sincronizadas."
+            placeholder="Si la dejas vacía, se redactará con las observaciones al enviar a revisión."
             disabled={!canEdit}
             aria-describedby="inspection-conclusion-count" aria-invalid={conclusionInvalid}
         />
@@ -51,4 +51,4 @@ export const ModuleConsideraciones = memo(({
     </div>
     );
 });
-ModuleConsideraciones.displayName = 'ModuleConsideraciones';
+ModuleConclusion.displayName = 'ModuleConclusion';

@@ -567,7 +567,15 @@ describe('Inspection Execution Endpoints', () => {
             await add('Ajuste pendiente', 'Hay un ajuste pendiente en el registro.');
             const updatedFinding = await add('Drenaje', 'El drenaje no opera. Cliente confidencial.');
 
-            const payload = { completionId: randomUUID(), generalConclusion: null, finalRecommendations: null };
+            // New inspections start without text; the retired default copied into older ones is not a conclusion.
+            const summary = await db.inspectionSummary.findUniqueOrThrow({ where: { inspectionId: inspection.id } });
+            expect(summary.generalConclusion).toBeNull();
+            const retired = 'Texto por defecto retirado.';
+            await prisma.admin.$executeRaw`INSERT INTO admin_settings (key, value, updated_at) VALUES ('default_consideracion', ${retired}, NOW())
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`;
+            require('../services/inspectionExecutionService')._retiredDefaultTextCache = null;
+            await db.inspectionSummary.update({ where: { inspectionId: inspection.id }, data: { generalConclusion: retired } });
+            const payload = { completionId: randomUUID(), generalConclusion: retired, finalRecommendations: null };
             const close = () => request(app).post(`${url}/execution/complete`).set('Authorization', auth).send(payload).expect(200);
             const first = await close();
             expect(first.body.data.summary.generalConclusion).toContain('Correcciones en instalaciones sanitarias');

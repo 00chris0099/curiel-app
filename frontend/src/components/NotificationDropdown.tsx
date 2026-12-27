@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { getApiErrorMessage } from '../api/axios';
@@ -276,7 +277,8 @@ export const NotificationDropdown = () => {
                 )}
             </button>
 
-            {isOpen && (
+            {/* The navbar blur would trap fixed panels inside it, so they open on the body. */}
+            {isOpen && createPortal(
                 <>
                     {/* Backdrop — covers entire screen on both mobile and desktop */}
                     <div
@@ -317,7 +319,8 @@ export const NotificationDropdown = () => {
                         </div>
                         {footer}
                     </div>
-                </>
+                </>,
+                document.body
             )}
         </div>
     );

@@ -13,7 +13,8 @@ export function useInspectionSteps() {
     const location = useLocation();
     const navigate = useNavigate();
     const current = new URLSearchParams(location.search);
-    const module = current.get('modulo');
+    // Links saved before the module was renamed still open it.
+    const module = current.get('modulo') === 'consideraciones' ? 'conclusion' : current.get('modulo');
     const areaId = module === 'observaciones' ? current.get('ambiente') : null;
     const editing = Boolean(areaId && current.get('editor') === '1');
 
