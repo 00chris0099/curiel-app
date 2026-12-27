@@ -9,7 +9,7 @@
 
 - Tienes acceso a la app frontend (`https://aimachristian-curielapp.ajcxjb.easypanel.host`)
 - Tienes acceso a la app mobile (Expo)
-- Tienes credenciales de admin: `admin@curiel.com` / `Mineria99*` (se actualizara a `Admin123*` en el proximo deploy)
+- Tienes credenciales de admin: `admin@curiel.com` / `<CLAVE>` (se actualizara a `Admin123*` en el proximo deploy)
 
 ---
 
@@ -32,7 +32,7 @@ Si alguna DB muestra `"error"` → revisar que los puertos 5434-5440 esten abier
 ### 2.1 Login desde la App Web
 
 1. Abre `https://aimachristian-curielapp.ajcxjb.easypanel.host`
-2. Ingresa: `admin@curiel.com` / `Mineria99*`
+2. Ingresa: `admin@curiel.com` / `<CLAVE>`
 3. **Esperado:** Te redirige al dashboard
 
 **Errores posibles:**

@@ -12,7 +12,7 @@
 Reemplaza el valor actual por el nuevo secret generado:
 
 ```
-JWT_SECRET=835fd1d56b2d0df4ebd3640d83c8b167a1d96e096d63f125f984009704b68836a439ee4fe601550a7579fa10866582c0e7e3e9719ccdd6abe7712eece4fa13be
+JWT_SECRET=<CLAVE>
 ```
 
 **IMPORTANTE:** Al cambiar el JWT_SECRET, todas las sesiones activas se invalidaran. Los usuarios deberan volver a iniciar sesion.
@@ -26,7 +26,7 @@ JWT_SECRET=835fd1d56b2d0df4ebd3640d83c8b167a1d96e096d63f125f984009704b68836a439e
 Reemplaza el valor actual por el nuevo token:
 
 ```
-N8N_SECRET_TOKEN=a8ac2b2dd207b9cbd4bbbb2169c2a755df36d3bb59ae05761ec657b427d850da
+N8N_SECRET_TOKEN=<CLAVE>
 ```
 
 ---
@@ -36,7 +36,7 @@ N8N_SECRET_TOKEN=a8ac2b2dd207b9cbd4bbbb2169c2a755df36d3bb59ae05761ec657b427d850d
 1. Abrir el dashboard de n8n: `https://aimachristian-n8n.ajcxjb.easypanel.host`
 2. Ir a **Settings** > **Variables**
 3. Buscar la variable `CURIEL_SECRET_TOKEN`
-4. Actualizarla con el nuevo valor: `a8ac2b2dd207b9cbd4bbbb2169c2a755df36d3bb59ae05761ec657b427d850da`
+4. Actualizarla con el nuevo valor: `<CLAVE>`
 5. Guardar
 6. **Reactivar** todos los workflows que usan este token (inspection-completed, inspection-assigned, user-notification, evaluation-notification)
 
@@ -47,7 +47,7 @@ N8N_SECRET_TOKEN=a8ac2b2dd207b9cbd4bbbb2169c2a755df36d3bb59ae05761ec657b427d850d
 1. En el dashboard de n8n, ir a **Settings** > **Variables**
 2. Crear una nueva variable:
    - **Nombre:** `INTERNAL_API_KEY`
-   - **Valor:** `b9b7d36d694e4d071484c757b7ac536229e451e93dfbe9196dc252641a80ac61`
+   - **Valor:** `<CLAVE>`
 3. Guardar
 4. Ir a **Settings** > **Credentials** > **New** > **Header Auth**
 5. Configurar:
@@ -81,11 +81,11 @@ N8N_SECRET_TOKEN=a8ac2b2dd207b9cbd4bbbb2169c2a755df36d3bb59ae05761ec657b427d850d
 
 1. En `backend_legacy/.env`, agregar la linea:
    ```
-   INTERNAL_API_KEY=b9b7d36d694e4d071484c757b7ac536229e451e93dfbe9196dc252641a80ac61
+   INTERNAL_API_KEY=<CLAVE>
    ```
 2. En EasyPanel (servicio backend), agregar la variable:
    - **Key:** `INTERNAL_API_KEY`
-   - **Value:** `b9b7d36d694e4d071484c757b7ac536229e451e93dfbe9196dc252641a80ac61`
+   - **Value:** `<CLAVE>`
 3. Reiniciar el servicio backend
 
 ---
@@ -121,8 +121,8 @@ Despues de cambiar los passwords, actualizar todas las `DATABASE_URL_*` en:
 6. Actualizar en `backend_legacy/.env`:
    ```
    CLOUDINARY_CLOUD_NAME=nuevo_cloud_name
-   CLOUDINARY_API_KEY=nueva_api_key
-   CLOUDINARY_API_SECRET=nuevo_api_secret
+   CLOUDINARY_API_KEY=<CLAVE>
+   CLOUDINARY_API_SECRET=<CLAVE>
    ```
 7. Actualizar en EasyPanel environment variables
 
@@ -137,7 +137,7 @@ Despues de cambiar los passwords, actualizar todas las `DATABASE_URL_*` en:
 Reemplazar `CAMBIAR_PASSWORD_GRAFANA` por un password seguro:
 
 ```yaml
-GF_SECURITY_ADMIN_PASSWORD: TuPasswordSeguro2026!
+GF_SECURITY_ADMIN_PASSWORD: <CLAVE>
 ```
 
 ---
@@ -159,7 +159,7 @@ htpasswd -nb curiel "NuevoPasswordSeguro"
 
 Credenciales actuales:
 - Usuario: `curiel`
-- Password: `CurielMonitor2026!`
+- Password: `<CLAVE>`
 
 ---
 
@@ -194,10 +194,10 @@ Despues de habilitar `DATABASE_SSL=true` en produccion:
 
 1. Abrir `http://localhost:9090` (o la IP del servidor)
 2. Deberia pedir usuario y password
-3. Ingresar: `curiel` / `CurielMonitor2026!`
+3. Ingresar: `curiel` / `<CLAVE>`
 4. Verificar que Prometheus carga correctamente
 5. Abrir `http://localhost:3001` (Grafana)
-6. Ingresar: `admin` / `TuPasswordSeguro2026!`
+6. Ingresar: `admin` / `<CLAVE>`
 7. Verificar que el dashboard de CURIEL muestra datos
 
 ---

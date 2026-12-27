@@ -25,12 +25,12 @@
 
 **Secrets generados:**
 ```
-JWT_SECRET=9bf7be3adef2072f8d7663afeaf174710f8fbc2e39efff4bbc2418b34abd9b6e...
-DB_PASSWORD=bf5e5a3af87b31575ea02cba1d6d133d9804c7c05fbb178f21353958b4d2619e
-N8N_SECRET_TOKEN=555f530cd244a4d2d4c163f363efc2c98f331254add3d41cf52396d09363edbe
+JWT_SECRET=<CLAVE>
+DB_PASSWORD=<CLAVE>
+N8N_SECRET_TOKEN=<CLAVE>
 ```
 
-**Nota:** En EasyPanel se encontro un `DB_PASSWORD` duplicado que fue eliminado. La DB usa la contraseña original `Mineria99*`.
+**Nota:** En EasyPanel se encontro un `DB_PASSWORD` duplicado que fue eliminado. La DB usa la contraseña original `<CLAVE>`.
 
 ### 0.2: Eliminar .env del historial de git
 
@@ -52,7 +52,7 @@ DB_HOST=aimachristian_curiel
 DB_PORT=5432
 DB_NAME=inspecciones
 DB_USER=postgres
-DB_PASSWORD=Mineria99*
+DB_PASSWORD=<CLAVE>
 JWT_SECRET=[secreto de 64 bytes]
 N8N_SECRET_TOKEN=[token de 32 bytes]
 CORS_ORIGIN=https://aimachristian-curielapp.ajcxjb.easypanel.host

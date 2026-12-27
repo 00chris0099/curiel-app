@@ -24,7 +24,7 @@ PORT=4000
 DATABASE_URL=postgresql://usuario:CLAVE@host:5432/curiel?sslmode=verify-full
 # DATABASE_MIGRATION_URL=postgresql://usuario_migracion:CLAVE@host:5432/curiel?sslmode=verify-full
 # DATABASE_CA_CERT=...
-JWT_SECRET=SECRETO_ALEATORIO_UNICO
+JWT_SECRET=<CLAVE>
 CORS_ORIGIN=https://app.tudominio.com
 FRONTEND_URL=https://app.tudominio.com
 BACKEND_URL=https://api.tudominio.com

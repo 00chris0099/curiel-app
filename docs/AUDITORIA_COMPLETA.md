@@ -1064,7 +1064,7 @@ jobs:
         image: postgres:16
         env:
           POSTGRES_DB: test_db
-          POSTGRES_PASSWORD: test_pass
+          POSTGRES_PASSWORD: <CLAVE>
         ports:
           - 5432:5432
     steps:
@@ -1077,8 +1077,8 @@ jobs:
       - run: npm test
         working-directory: backend_legacy
         env:
-          DATABASE_URL: postgresql://postgres:test_pass@localhost:5432/test_db
-          JWT_SECRET: test-secret-key
+          DATABASE_URL: postgresql://postgres:<CLAVE>@localhost:5432/test_db
+          JWT_SECRET: <CLAVE>
 
   frontend-build:
     runs-on: ubuntu-latest

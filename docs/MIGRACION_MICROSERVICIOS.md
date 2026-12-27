@@ -55,28 +55,28 @@ Migración del backend monolítico (Sequelize + 1 DB) a arquitectura modular (Pr
 
 ```env
 # DB Original (backup, no se usa)
-DATABASE_URL_ORIGINAL="postgres://postgres:Ebeats2026@187.77.57.116:5434/inspecciones?sslmode=disable"
+DATABASE_URL_ORIGINAL="postgres://postgres:<CLAVE>@187.77.57.116:5434/inspecciones?sslmode=disable"
 
 # Microservicios
-DATABASE_URL_AUTH="postgres://postgres:Mineria99*@187.77.57.116:5434/curiel_auth?sslmode=disable"
-DATABASE_URL_INSPECCIONES="postgres://postgres:Mineria99*@187.77.57.116:5435/curiel_inspecciones?sslmode=disable"
-DATABASE_URL_MEDIA="postgres://postgres:Mineria99*@187.77.57.116:5436/curiel_media?sslmode=disable"
-DATABASE_URL_ADMIN="postgres://postgres:Mineria99*@187.77.57.116:5437/curiel_admin?sslmode=disable"
-DATABASE_URL_NOTIFICACIONES="postgres://postgres:Mineria99*@187.77.57.116:5438/curiel_notificaciones?sslmode=disable"
-DATABASE_URL_ALERTAS="postgres://postgres:Mineria99*@187.77.57.116:5439/curiel_alertas?sslmode=disable"
-DATABASE_URL_AUDITORIA="postgres://postgres:Mineria99*@187.77.57.116:5440/curiel_auditoria?sslmode=disable"
+DATABASE_URL_AUTH="postgres://postgres:<CLAVE>@187.77.57.116:5434/curiel_auth?sslmode=disable"
+DATABASE_URL_INSPECCIONES="postgres://postgres:<CLAVE>@187.77.57.116:5435/curiel_inspecciones?sslmode=disable"
+DATABASE_URL_MEDIA="postgres://postgres:<CLAVE>@187.77.57.116:5436/curiel_media?sslmode=disable"
+DATABASE_URL_ADMIN="postgres://postgres:<CLAVE>@187.77.57.116:5437/curiel_admin?sslmode=disable"
+DATABASE_URL_NOTIFICACIONES="postgres://postgres:<CLAVE>@187.77.57.116:5438/curiel_notificaciones?sslmode=disable"
+DATABASE_URL_ALERTAS="postgres://postgres:<CLAVE>@187.77.57.116:5439/curiel_alertas?sslmode=disable"
+DATABASE_URL_AUDITORIA="postgres://postgres:<CLAVE>@187.77.57.116:5440/curiel_auditoria?sslmode=disable"
 ```
 
 ### URLs en Producción (VPS interno)
 
 ```env
-DATABASE_URL_AUTH="postgres://postgres:Mineria99*@localhost:5434/curiel_auth?sslmode=disable"
-DATABASE_URL_INSPECCIONES="postgres://postgres:Mineria99*@localhost:5435/curiel_inspecciones?sslmode=disable"
-DATABASE_URL_MEDIA="postgres://postgres:Mineria99*@localhost:5436/curiel_media?sslmode=disable"
-DATABASE_URL_ADMIN="postgres://postgres:Mineria99*@localhost:5437/curiel_admin?sslmode=disable"
-DATABASE_URL_NOTIFICACIONES="postgres://postgres:Mineria99*@localhost:5438/curiel_notificaciones?sslmode=disable"
-DATABASE_URL_ALERTAS="postgres://postgres:Mineria99*@localhost:5439/curiel_alertas?sslmode=disable"
-DATABASE_URL_AUDITORIA="postgres://postgres:Mineria99*@localhost:5440/curiel_auditoria?sslmode=disable"
+DATABASE_URL_AUTH="postgres://postgres:<CLAVE>@localhost:5434/curiel_auth?sslmode=disable"
+DATABASE_URL_INSPECCIONES="postgres://postgres:<CLAVE>@localhost:5435/curiel_inspecciones?sslmode=disable"
+DATABASE_URL_MEDIA="postgres://postgres:<CLAVE>@localhost:5436/curiel_media?sslmode=disable"
+DATABASE_URL_ADMIN="postgres://postgres:<CLAVE>@localhost:5437/curiel_admin?sslmode=disable"
+DATABASE_URL_NOTIFICACIONES="postgres://postgres:<CLAVE>@localhost:5438/curiel_notificaciones?sslmode=disable"
+DATABASE_URL_ALERTAS="postgres://postgres:<CLAVE>@localhost:5439/curiel_alertas?sslmode=disable"
+DATABASE_URL_AUDITORIA="postgres://postgres:<CLAVE>@localhost:5440/curiel_auditoria?sslmode=disable"
 ```
 
 ---
