@@ -1,13 +1,9 @@
 import { memo, useRef, useState } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
-import { ReportTextFeedback } from '../../components/ReportTextFeedback';
-import { PhoneCameraControl } from '../../components/inspections/PhoneCameraControl';
 import type { InspectionExecutionData } from '../../types';
 import type { OfflineSyncItem } from '../../utils/offlineDb';
 import { useFieldDraft } from '../../hooks/useFieldDraft';
 import { useInspectionPhotoPicker } from '../../hooks/useInspectionPhotoPicker';
-import { reportTextState } from '../../utils/reportTextLimits';
-import { guardReportTextEdit } from '../../utils/guardReportTextEdit';
 
 type ModuleFotoPlanoProps = {
     accountId: string;
@@ -30,8 +26,9 @@ export const ModuleFotoPlano = memo(({
     onDeletePhoto,
 }: ModuleFotoPlanoProps) => {
     const draft = useFieldDraft<{ caption: string; file?: File }>(accountId, inspectionId, 'inspection', 'caption-plano');
-    const caption = draft.value?.caption ?? '';
-    const captionInvalid = reportTextState('photoCaption', caption).invalid;
+    // The plan is only an image. A description from an older draft is not sent with it.
+    const oldCaption = draft.value?.caption?.trim();
+    const caption = '';
     const [isAttaching, setIsAttaching] = useState(false);
     const attaching = useRef(false);
     const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -46,7 +43,6 @@ export const ModuleFotoPlano = memo(({
         try {
             const current = persistFirst ? selected : draft.value;
             if (persistFirst && !await draft.setValue(selected)) return false;
-            if (reportTextState('photoCaption', selected.caption).invalid) return Boolean(current);
             if (await onUploadPhoto('plano', selected.caption, selected.file) && current) await draft.clearIfCurrent(current);
             return Boolean(current);
         } finally {
@@ -84,7 +80,7 @@ export const ModuleFotoPlano = memo(({
                     />
                     <div className="flex items-center justify-between p-3">
                         <div>
-                            <p className="text-sm font-medium text-gray-900 dark:text-white">{mainPhoto.caption || 'Foto del plano'}</p>
+                            <p className="text-sm font-medium text-gray-900 dark:text-white">Plano</p>
                             <p className="text-xs text-gray-500 dark:text-gray-400">
                                 {getEntitySyncState('photo', mainPhoto.id) === 'pending' && 'Pendiente de sincronizar'}
                                 {getEntitySyncState('photo', mainPhoto.id) === 'failed' && 'Error al sincronizar'}
@@ -105,14 +101,14 @@ export const ModuleFotoPlano = memo(({
                     </div>
                 </div>
             ) : (
-                <div className="rounded-2xl border border-dashed border-gray-300 bg-gray-50 p-6 text-center dark:border-gray-600 dark:bg-gray-900/40">
+                <div className="rounded-2xl border border-dashed border-gray-300 bg-gray-50 p-4 sm:p-6 text-center dark:border-gray-600 dark:bg-gray-900/40">
                     <CustomIcon name="ruler" size="md" tone="mist" />
-                    <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">No hay foto del plano registrada.</p>
+                    <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">Aún no hay imagen del plano.</p>
                 </div>
             )}
 
             {canEdit && mainPhoto && !draft.value?.file && !isAttaching && (
-                <p className="text-sm text-gray-600 dark:text-gray-300">El informe lleva una sola foto del plano. Para cambiarla, elimina la actual.</p>
+                <p className="text-sm text-gray-600 dark:text-gray-300">El informe lleva una sola imagen del plano. Para cambiarla, elimina la actual.</p>
             )}
             {canEdit && (!mainPhoto || draft.value?.file || isAttaching) && (
                 <div className="space-y-3">
@@ -123,30 +119,16 @@ export const ModuleFotoPlano = memo(({
                     {picker.notice && <p role="status" className="text-sm text-amber-800 dark:text-amber-200">{picker.notice}</p>}
                     {draft.value?.file && !isAttaching && (
                         <div className="flex flex-wrap items-center gap-2 text-sm">
-                            <span>Foto sin adjuntar: {draft.value.file.name}</span>
-                            <button type="button" className="btn btn-secondary min-h-11" disabled={captionInvalid || draft.status !== 'saved'} onClick={() => {
+                            <span>Imagen sin adjuntar: {draft.value.file.name}</span>
+                            <button type="button" className="btn btn-secondary min-h-11" disabled={draft.status !== 'saved'} onClick={() => {
                                 if (draft.value?.file) void attach({ caption, file: draft.value.file });
-                            }}>Guardar foto</button>
+                            }}>Guardar imagen</button>
                             <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
-                                if (window.confirm('¿Descartar la foto y su descripción sin adjuntar?')) void draft.setValue(null);
-                            }}>Descartar borrador de foto</button>
+                                if (window.confirm('¿Descartar la imagen sin adjuntar?')) void draft.setValue(null);
+                            }}>Descartar</button>
                         </div>
                     )}
-                    <textarea
-                        rows={2}
-                        className="input w-full !min-h-16"
-                        placeholder="Descripción o observaciones del plano..."
-                        value={caption}
-                        aria-label="Pie de foto del plano"
-                        aria-describedby="caption-plano-count" aria-invalid={captionInvalid || undefined}
-                        disabled={!draft.ready || isAttaching}
-                        onChange={(e) => {
-                            const nextCaption = e.target.value;
-                            if (guardReportTextEdit('photoCaption', caption, nextCaption)) void draft.setValue(previous => ({ ...previous, caption: nextCaption }));
-                        }}
-                    />
-                    <ReportTextFeedback id="caption-plano-count" kind="photoCaption" value={caption} />
-                    {caption.trim() && !draft.value?.file && !isAttaching && (
+                    {oldCaption && !draft.value?.file && !isAttaching && (
                         <button type="button" className="btn btn-secondary min-h-11" onClick={() => {
                             if (window.confirm('¿Quitar la descripción que no tiene foto?')) void draft.setValue(null);
                         }}>Quitar descripción sin foto</button>
@@ -154,25 +136,11 @@ export const ModuleFotoPlano = memo(({
 
                     <input {...picker.galleryInput} className="hidden" />
 
-                    {/* Action buttons */}
-                    <div className="flex gap-2">
-                        <button
-                            type="button"
-                            onClick={picker.openGallery}
-                            disabled={picker.disabled}
-                            className="btn btn-secondary flex-1 inline-flex items-center justify-center gap-2 px-2 py-2.5 text-sm font-semibold leading-tight"
-                        >
-                            <CustomIcon name={isUploading ? 'sync' : 'image'} size="xs" tone="mist" spin={isUploading} />
-                            Subir foto
-                        </button>
-
-                        <PhoneCameraControl picker={picker}
-                            className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 px-2 py-2.5 text-sm font-semibold leading-tight"
-                        >
-                            <CustomIcon name={isUploading ? 'sync' : 'camera'} size="xs" tone="white" spin={isUploading} />
-                            Cámara del teléfono
-                        </PhoneCameraControl>
-                    </div>
+                    <button type="button" onClick={picker.openGallery} disabled={picker.disabled}
+                        className="btn btn-primary min-h-12 w-full gap-2 text-base">
+                        <CustomIcon name={isUploading ? 'sync' : 'image'} size="xs" tone="white" spin={isUploading} />
+                        Subir imagen
+                    </button>
                 </div>
             )}
         </div>

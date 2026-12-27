@@ -102,7 +102,7 @@ export const Evaluations = () => {
     if (isLoading) return <Loader />;
 
     return (
-        <div className="space-y-6 pb-10 animate-in fade-in duration-300">
+        <div className="space-y-3 sm:space-y-5 pb-10 animate-in fade-in duration-300">
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
                     <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">Evaluaciones</h1>
@@ -127,7 +127,7 @@ export const Evaluations = () => {
             {/* Evaluations Table */}
             <div className="rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 overflow-hidden">
                 {evaluations.length === 0 ? (
-                    <div className="p-8 text-center text-slate-500 dark:text-slate-400">No hay evaluaciones registradas</div>
+                    <div className="p-5 text-center text-slate-500 dark:text-slate-400">No hay evaluaciones registradas</div>
                 ) : (
                     <div className="overflow-x-auto">
                         <table className="w-full text-sm">
@@ -196,7 +196,7 @@ export const Evaluations = () => {
             {/* Edit Modal */}
             {isEditing && selectedEvaluation && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm">
-                    <div className="mx-4 w-full max-w-lg rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 p-6 shadow-xl">
+                    <div className="mx-4 w-full max-w-lg rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 p-4 sm:p-6 shadow-xl">
                         <h3 className="text-lg font-bold text-gray-900 dark:text-white mb-4">Editar Evaluacion</h3>
                         <p className="text-sm text-slate-500 dark:text-slate-400 mb-4">
                             {selectedEvaluation.evaluatedUser?.fullName} - Semana {selectedEvaluation.weekStart}

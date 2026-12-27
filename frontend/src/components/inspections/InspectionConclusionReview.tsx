@@ -83,22 +83,13 @@ export function InspectionConclusionReview({ inspectionId, online, canReview, on
                     onClick={() => { setError(''); setRefresh(value => value + 1); }}>Consultar estado</button>
             </div>}
             {draft && <>
-                {draft.highlights.length > 0 && <details className="border-t border-gray-200 pt-2 dark:border-gray-700">
-                    <summary className="cursor-pointer py-2 font-medium">Ver resumen de hallazgos ({draft.highlights.length})</summary>
-                    <ul className="space-y-2 py-2">
-                        {draft.highlights.map(item => <li key={`${item.category}-${item.priority}`}>
-                            <strong>{item.category} · {item.priority}: </strong>{item.fact}
-                            {item.action && ` · Recomendación registrada: ${item.action}`}
-                        </li>)}
-                    </ul>
-                </details>}
                 {canReview ? <>
                     <label className="block font-medium" htmlFor="reviewed-inspection-conclusion">Conclusión general</label>
-                    <AutoResizeTextarea id="reviewed-inspection-conclusion" className="input min-h-24" value={text}
+                    <AutoResizeTextarea id="reviewed-inspection-conclusion" className="input" minHeightClass="!min-h-[96px]" value={text}
                         reportTextKind="conclusion" disabled={!online || busy}
                         aria-describedby="reviewed-inspection-conclusion-count" aria-invalid={invalid} onChange={setEdited} />
                     <ReportTextFeedback id="reviewed-inspection-conclusion-count" kind="conclusion" value={text} saved={draft.currentConclusion} />
-                    <p className="text-gray-600 dark:text-gray-300">Al guardar, la síntesis y la conclusión pasan a la siguiente versión del PDF y del Word.</p>
+                    <p className="text-gray-600 dark:text-gray-300">Al guardar, la conclusión pasa a la siguiente versión del PDF.</p>
                     <div className="flex flex-wrap gap-2">
                         {draft.canPrepare && <button type="button" className="btn btn-secondary min-h-11" disabled={!online || busy || !!error}
                             onClick={() => { void run(false); }}>Preparar propuesta</button>}

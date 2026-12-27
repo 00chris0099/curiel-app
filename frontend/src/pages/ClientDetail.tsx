@@ -71,7 +71,7 @@ export const ClientDetail = () => {
     const displayName = client.razonSocial || `${client.firstName || ''} ${client.lastName || ''}`.trim();
 
     return (
-        <div className="space-y-6">
+        <div className="space-y-3 sm:space-y-5">
             {/* Header */}
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -90,7 +90,7 @@ export const ClientDetail = () => {
             </div>
 
             {/* Client Info Card */}
-            <div className="rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-800 dark:bg-gray-900">
+            <div className="rounded-lg border border-gray-200 bg-white p-4 sm:p-6 dark:border-gray-800 dark:bg-gray-900">
                 <h2 className="text-lg font-bold text-gray-900 dark:text-white">Informacion del Cliente</h2>
                 <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
                     <div>
@@ -123,7 +123,7 @@ export const ClientDetail = () => {
             </div>
 
             {/* Inspections */}
-            <div className="rounded-lg border border-gray-200 bg-white p-6 dark:border-gray-800 dark:bg-gray-900">
+            <div className="rounded-lg border border-gray-200 bg-white p-4 sm:p-6 dark:border-gray-800 dark:bg-gray-900">
                 <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                     <h2 className="text-lg font-bold text-gray-900 dark:text-white">
                         Inspecciones ({inspections.length})
@@ -144,7 +144,7 @@ export const ClientDetail = () => {
                 </div>
 
                 {inspections.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center py-12">
+                    <div className="flex flex-col items-center justify-center py-6 sm:py-10">
                         <CustomIcon name="clipboard-check" size="lg" tone="mist" />
                         <p className="mt-4 text-sm font-medium text-gray-500">
                             Este cliente no tiene inspecciones

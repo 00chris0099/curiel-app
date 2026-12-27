@@ -293,7 +293,7 @@ export const Users = () => {
     }
 
     return (
-        <div className="space-y-6 sm:space-y-8 pb-10 animate-in fade-in duration-300">
+        <div className="space-y-3 sm:space-y-5 pb-10 animate-in fade-in duration-300">
             <ConfirmDialog />
 
             {/* Header */}
@@ -314,7 +314,7 @@ export const Users = () => {
             </div>
 
             {/* Metrics */}
-            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
+            <div className="grid grid-cols-3 gap-2 lg:grid-cols-6">
                 {[
                     { label: 'Total', value: stats?.total ?? 0, color: 'text-gray-900 dark:text-white' },
                     { label: 'Activos', value: stats?.active ?? 0, color: 'text-emerald-600 dark:text-emerald-400' },
@@ -342,7 +342,7 @@ export const Users = () => {
                             <input
                                 value={search}
                                 onChange={(event) => setSearch(event.target.value)}
-                                className="input pl-9 text-xs sm:text-sm"
+                                className="input !pl-11 text-xs sm:text-sm"
                                 placeholder="Buscar por nombre o email..."
                             />
                         </div>
@@ -384,7 +384,7 @@ export const Users = () => {
                         <tbody className="divide-y divide-gray-100 dark:divide-gray-800">
                             {users.length === 0 ? (
                                 <tr>
-                                    <td colSpan={5} className="px-5 py-10 text-center text-sm text-gray-500 dark:text-gray-400">
+                                    <td colSpan={5} className="px-5 py-6 text-center text-sm text-gray-500 dark:text-gray-400">
                                         No se encontraron usuarios.
                                     </td>
                                 </tr>
@@ -470,7 +470,7 @@ export const Users = () => {
                 {/* Mobile Cards View */}
                 <div className="sm:hidden divide-y divide-gray-100 dark:divide-gray-800">
                     {users.length === 0 ? (
-                        <div className="p-6 text-center text-sm text-gray-500 dark:text-gray-400">
+                        <div className="p-4 sm:p-6 text-center text-sm text-gray-500 dark:text-gray-400">
                             No se encontraron usuarios.
                         </div>
                     ) : users.map((listedUser) => {
@@ -534,7 +534,7 @@ export const Users = () => {
             {/* Modal Form */}
             {isFormVisible && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4" onClick={(e) => { if (e.target === e.currentTarget) resetForm(); }}>
-                    <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-gray-200 bg-white p-6 shadow-2xl dark:border-gray-800 dark:bg-gray-900">
+                    <div className="relative max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-gray-200 bg-white p-4 sm:p-6 shadow-2xl dark:border-gray-800 dark:bg-gray-900">
                         <h2 className="text-lg font-bold text-gray-900 dark:text-white">{isEditing ? 'Editar usuario' : 'Crear usuario'}</h2>
                         <form className="mt-5 space-y-4" onSubmit={handleSubmit}>
                             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

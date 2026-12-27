@@ -56,10 +56,8 @@ export function ObservationCaptureEditor({ accountId, inspectionId, draft, store
     const descriptionKind = informative ? 'photoCaption' : 'observationDescription';
     const savedDescription = informative ? draft.informativePhoto?.caption : draft.observation?.description;
     const descriptionInvalid = reportTextState(descriptionKind, draft.description, savedDescription).invalid;
-    const recommendation = draft.recommendation ?? draft.observation?.recommendation ?? '';
-    const recommendationInvalid = !informative && reportTextState('observationRecommendation', recommendation, draft.observation?.recommendation).invalid;
     const hasRequiredContent = informative ? Boolean(draft.file || draft.informativePhoto) : Boolean(draft.observation || draft.description.trim().length >= 2);
-    const canSave = hasRequiredContent && !descriptionInvalid && !recommendationInvalid;
+    const canSave = hasRequiredContent && !descriptionInvalid;
 
     const picker = useInspectionPhotoPicker({
         accountId,
@@ -76,7 +74,7 @@ export function ObservationCaptureEditor({ accountId, inspectionId, draft, store
         <form onSubmit={event => {
             event.preventDefault();
             if (!picker.receiving && !saving && canSave) onSave(event);
-        }} className="relative -mx-3 -mt-3 space-y-3 pt-3 bg-[#f1f6fd] dark:bg-slate-950 sm:mx-0 sm:mt-0 sm:rounded-2xl sm:border sm:border-slate-200 sm:dark:border-slate-700">
+        }} className="relative -m-3 space-y-2.5 pt-3 bg-[#f1f6fd] dark:bg-slate-950 sm:m-0 sm:rounded-2xl sm:border sm:border-slate-200 sm:dark:border-slate-700">
             {picker.notice && <p role="status" className="px-3 text-xs text-amber-800 dark:text-amber-200">{picker.notice}</p>}
             <fieldset disabled={saving || picker.receiving} className="min-w-0 space-y-3 px-3 sm:px-4">
                 <legend className="sr-only">Foto, prioridad y descripción</legend>
@@ -167,28 +165,12 @@ export function ObservationCaptureEditor({ accountId, inspectionId, draft, store
                         <ReportTextFeedback id="observation-capture-description-count" kind={descriptionKind} value={draft.description} saved={savedDescription} />
                     </div>
                 </div>
-                {!informative && (
-                    <details className="rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-700 dark:bg-slate-900" open={recommendationInvalid || undefined}>
-                        <summary className="cursor-pointer text-sm font-semibold">
-                            Recomendación (opcional){recommendationInvalid ? ' · Requiere ajuste' : ''}
-                        </summary>
-                        <label htmlFor="observation-capture-recommendation" className="sr-only">Recomendación del hallazgo</label>
-                        <textarea id="observation-capture-recommendation" rows={3} value={recommendation}
-                            aria-describedby="observation-capture-recommendation-count" aria-invalid={recommendationInvalid || undefined}
-                            onChange={event => {
-                                const value = event.target.value;
-                                if (guardReportTextEdit('observationRecommendation', recommendation, value)) onChange(previous => ({ ...previous, recommendation: value }));
-                            }}
-                            className="input mt-2 w-full" />
-                        <ReportTextFeedback id="observation-capture-recommendation-count" kind="observationRecommendation" value={recommendation} saved={draft.observation?.recommendation} />
-                    </details>
-                )}
             </fieldset>
-            <footer className="sticky -bottom-3 z-10 sm:bottom-0 sm:rounded-b-2xl border-t border-slate-200 bg-white p-2.5 dark:border-slate-700 dark:bg-slate-900 sm:px-4">
-                <p role="status" className="mb-1.5 text-center text-xs text-slate-600 dark:text-slate-300">
+            <footer className="sticky bottom-0 z-10 sm:rounded-b-2xl border-t border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900 sm:px-4">
+                <p role="status" className="mb-1.5 text-center text-xs empty:hidden text-slate-600 dark:text-slate-300">
                     {picker.receiving ? 'Guardando foto en este teléfono…'
                         : draftStatus === 'saving' ? 'Guardando borrador en este teléfono…'
-                            : descriptionInvalid || recommendationInvalid ? 'Ajusta el texto marcado para grabar. Tu borrador se conserva.'
+                            : descriptionInvalid ? 'Ajusta el texto marcado para grabar. Tu borrador se conserva.'
                                 : !canSave ? informative ? 'Adjunta una foto para grabar la evidencia informativa.' : 'Escribe una descripción para grabar el hallazgo.'
                                     : draftStatus === 'saved' ? 'Borrador guardado en este teléfono.' : ''}
                 </p>

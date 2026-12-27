@@ -79,9 +79,9 @@ export const Profile = () => {
     ].filter(Boolean) as Array<{ title: string; value: string; icon: 'user-gear' | 'bell' | 'users' | 'clipboard-check' | 'calendar' | 'settings' | 'buildings'; tone: 'cream' | 'mist' | 'blue' | 'sage' }>;
 
     return (
-        <div className="mx-auto max-w-5xl space-y-6 pb-10 animate-in fade-in duration-300">
+        <div className="mx-auto max-w-5xl space-y-3 sm:space-y-5 pb-10 animate-in fade-in duration-300">
             <section className="card overflow-hidden">
-                <div className="flex flex-col gap-6 md:flex-row md:items-center">
+                <div className="flex flex-col gap-3 sm:gap-5 md:flex-row md:items-center">
                     <div className="flex h-28 w-28 items-center justify-center rounded-[32px] bg-[#17324a] text-3xl font-bold text-white shadow-[0_20px_44px_rgba(23,50,74,0.2)]">
                         {user?.fullName?.split(' ').map(n => n[0]).join('').slice(0, 2).toUpperCase()}
                     </div>

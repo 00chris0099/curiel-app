@@ -68,7 +68,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
             />
 
             {/* Modal Dialog Box */}
-            <div className="relative w-full max-w-md transform rounded-2xl bg-white dark:bg-slate-900 p-6 text-left shadow-2xl transition-all border border-slate-200 dark:border-slate-800 animate-in zoom-in-95 duration-200">
+            <div className="relative w-full max-w-md transform rounded-2xl bg-white dark:bg-slate-900 p-4 sm:p-6 text-left shadow-2xl transition-all border border-slate-200 dark:border-slate-800 animate-in zoom-in-95 duration-200">
                 <button
                     onClick={onCancel}
                     type="button"

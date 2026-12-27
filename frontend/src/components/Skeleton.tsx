@@ -18,7 +18,7 @@ export const SkeletonText = ({ lines = 3, className = '' }: SkeletonProps & { li
 );
 
 export const SkeletonCard = ({ className = '' }: SkeletonProps) => (
-    <div className={`rounded-[24px] border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px] ${className}`}>
+    <div className={`rounded-[24px] border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px] ${className}`}>
         <div className="flex items-start justify-between gap-4">
             <div className="flex-1 space-y-3">
                 <Skeleton className="h-4 w-1/3" />
@@ -51,8 +51,8 @@ export const SkeletonTable = ({ rows = 5, className = '' }: SkeletonProps & { ro
 );
 
 export const DashboardSkeleton = () => (
-    <div className="space-y-6 pb-10">
-        <div className="rounded-[24px] border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px]">
+    <div className="space-y-3 sm:space-y-5 pb-10">
+        <div className="rounded-[24px] border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px]">
             <div className="flex flex-col gap-5 lg:flex-row lg:items-center lg:justify-between">
                 <div className="max-w-2xl space-y-3">
                     <Skeleton className="h-3 w-24" />
@@ -83,7 +83,7 @@ export const DashboardSkeleton = () => (
             </div>
             <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
                 {Array.from({ length: 3 }).map((_, i) => (
-                    <div key={i} className="rounded-[24px] border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px]">
+                    <div key={i} className="rounded-[24px] border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px]">
                         <Skeleton className="h-12 w-12 rounded-2xl" />
                         <Skeleton className="mt-5 h-5 w-32" />
                         <SkeletonText lines={1} className="mt-2" />
@@ -95,9 +95,9 @@ export const DashboardSkeleton = () => (
 );
 
 export const ProfileSkeleton = () => (
-    <div className="mx-auto max-w-5xl space-y-6">
-        <div className="rounded-[24px] border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px]">
-            <div className="flex flex-col gap-6 md:flex-row md:items-center">
+    <div className="mx-auto max-w-5xl space-y-3 sm:space-y-5">
+        <div className="rounded-[24px] border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px]">
+            <div className="flex flex-col gap-3 sm:gap-5 md:flex-row md:items-center">
                 <Skeleton className="h-28 w-28 shrink-0 rounded-[32px]" />
                 <div className="flex-1 space-y-3">
                     <Skeleton className="h-3 w-28" />
@@ -111,7 +111,7 @@ export const ProfileSkeleton = () => (
             </div>
         </div>
 
-        <div className="rounded-[24px] border border-slate-200 bg-white p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px]">
+        <div className="rounded-[24px] border border-slate-200 bg-white p-4 sm:p-6 dark:border-slate-700 dark:bg-slate-800 sm:rounded-[28px]">
             <Skeleton className="h-3 w-24" />
             <Skeleton className="mt-2 h-6 w-48" />
             <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-2">

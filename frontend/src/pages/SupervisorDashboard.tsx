@@ -104,7 +104,7 @@ export const SupervisorDashboard = () => {
     if (isLoading) return <Loader />;
 
     return (
-        <div className="space-y-6 sm:space-y-8 pb-10 animate-in fade-in duration-300">
+        <div className="space-y-3 sm:space-y-5 pb-10 animate-in fade-in duration-300">
             {/* Header */}
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -163,7 +163,7 @@ export const SupervisorDashboard = () => {
             {/* Productividad Diaria */}
             {dashboardKpis?.dailyProductivity && dashboardKpis.dailyProductivity.length > 0 && (
                 <div className="rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 p-5 sm:p-6 shadow-sm">
-                    <div className="flex items-center justify-between mb-6">
+                    <div className="flex items-center justify-between mb-3 sm:mb-5">
                         <div>
                             <h2 className="text-lg font-bold text-gray-900 dark:text-white">
                                 Productividad Diaria (última semana)
@@ -197,7 +197,7 @@ export const SupervisorDashboard = () => {
             )}
 
             {/* Rankings Section */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+            <div className="grid grid-cols-1 gap-3 sm:gap-5 lg:grid-cols-2">
                 {/* Inspector Ranking */}
                 <div className="rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 p-5 sm:p-6 shadow-sm">
                     <div className="flex items-center justify-between mb-4">

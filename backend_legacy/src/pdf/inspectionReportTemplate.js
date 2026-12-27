@@ -142,19 +142,23 @@ const buildAreaPhotos = (photos, image) => {
     `;
 };
 
-const buildReportModel = ({ inspection, metadata, areas, observations, photos, summary, recommendations, logoUrl, layoutVersion,
-    conclusionHighlights, conclusionPolicy, metricPolicy }) => {
+const buildReportModel = (reportData) => {
+    const { inspection, metadata, areas, photos, logoUrl, layoutVersion, conclusionHighlights, conclusionPolicy, metricPolicy } = reportData;
+    const isTuDepaCheck = layoutVersion === TUDEPACHECK_LAYOUT_ID;
+    // The TuDepaCheck template has no recommendations. Its priority scale ends at Grave.
+    const observations = isTuDepaCheck ? reportData.observations.map(item => ({
+        ...item, recommendation: null, severity: item.severity === 'critica' ? 'alta' : item.severity,
+    })) : reportData.observations;
+    const summary = isTuDepaCheck && reportData.summary ? { ...reportData.summary, finalRecommendations: null } : reportData.summary;
+    const recommendations = isTuDepaCheck ? null : reportData.recommendations;
     const buildingPhoto = photos.find((p) => p.type === 'edificio') || null;
     const planPhoto = photos.find((p) => p.type === 'plano') || null;
     const currentLayout = layoutVersion === DEPAINSPECT_LAYOUT_ID;
-    const isTuDepaCheck = layoutVersion === TUDEPACHECK_LAYOUT_ID;
     const detailed = isTuDepaCheck || currentLayout || layoutVersion === DEPAINSPECT_LAYOUT_V3;
     const storedTotal = summary?.totalAreaM2;
     const totalArea = detailed && storedTotal != null && Number.isFinite(Number(storedTotal))
         ? Number(storedTotal) : areas.reduce((sum, area) => sum + Number(area.calculatedAreaM2 || 0), 0);
-    const sections = buildSectionModels(areas, isTuDepaCheck
-        // The priority scale of this template ends at Grave.
-        ? observations.map(item => item.severity === 'critica' ? { ...item, severity: 'alta' } : item) : observations, photos.filter((p) =>
+    const sections = buildSectionModels(areas, observations, photos.filter((p) =>
         p.type !== 'edificio' && p.type !== 'plano'));
     const inspectorName = inspection.inspector?.fullName
         || `${inspection.inspector?.firstName || ''} ${inspection.inspector?.lastName || ''}`.trim()

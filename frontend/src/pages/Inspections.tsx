@@ -148,8 +148,8 @@ export const Inspections = () => {
             <div className="card py-3 max-sm:border-0 max-sm:!bg-transparent max-sm:p-0 max-sm:!shadow-none">
                         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
                             <div className="flex-1">
-                                <div className="field-with-icon">
-                                    <CustomIcon name="search" size="sm" tone="mist" />
+                                <div className="relative">
+                                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"><CustomIcon name="search" size="xs" tone="mist" /></span>
                                     <input
                                         type="text"
                                         aria-label="Buscar inspecciones"
@@ -157,7 +157,7 @@ export const Inspections = () => {
                                         placeholder="Buscar por servicio, cliente o distrito..."
                                         value={searchTerm}
                                         onChange={(e) => setSearchTerm(e.target.value)}
-                                        className="input py-2"
+                                        className="input !pl-11"
                                     />
                                 </div>
                             </div>
@@ -186,7 +186,7 @@ export const Inspections = () => {
                     {isLoading ? <InspectionsSkeleton /> : (
                     <div className="space-y-2 sm:space-y-3">
                         {filteredInspections.length === 0 ? (
-                            <div className="card py-10 text-center text-slate-600 dark:text-slate-400">
+                            <div className="card py-6 text-center text-slate-600 dark:text-slate-400">
                                 <div className="mb-4 flex justify-center">
                                     <CustomIcon name="folder-open" size="md" tone="mist" />
                                 </div>

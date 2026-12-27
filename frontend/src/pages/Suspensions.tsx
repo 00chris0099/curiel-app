@@ -99,7 +99,7 @@ export const Suspensions = () => {
     if (isLoading) return <Loader />;
 
     return (
-        <div className="space-y-6 sm:space-y-8 pb-10 animate-in fade-in duration-300">
+        <div className="space-y-3 sm:space-y-5 pb-10 animate-in fade-in duration-300">
             {/* Header */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -220,7 +220,7 @@ export const Suspensions = () => {
             {/* Table / Cards Container */}
             <div className="rounded-2xl border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 shadow-sm overflow-hidden">
                 {suspensions.length === 0 ? (
-                    <div className="p-8 text-center text-gray-500 dark:text-gray-400 text-sm">No hay suspensiones registradas</div>
+                    <div className="p-5 text-center text-gray-500 dark:text-gray-400 text-sm">No hay suspensiones registradas</div>
                 ) : (
                     <>
                         {/* Desktop Table View */}

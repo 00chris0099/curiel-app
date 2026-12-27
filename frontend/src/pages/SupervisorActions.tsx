@@ -138,7 +138,7 @@ export const SupervisorActions = () => {
     if (isLoading) return <Loader />;
 
     return (
-        <div className="space-y-6 pb-10 animate-in fade-in duration-300">
+        <div className="space-y-3 sm:space-y-5 pb-10 animate-in fade-in duration-300">
             <div>
                 <h1 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">Acciones de Supervisor</h1>
                 <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">Cancelar, eliminar o rechazar inspecciones</p>
@@ -146,7 +146,7 @@ export const SupervisorActions = () => {
 
             {showForm && selectedInspection && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-                    <form onSubmit={handleSubmit} className="w-full max-w-lg rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-gray-800 dark:bg-gray-900 p-6 space-y-4">
+                    <form onSubmit={handleSubmit} className="w-full max-w-lg rounded-2xl border border-gray-200 bg-white shadow-2xl dark:border-gray-800 dark:bg-gray-900 p-4 sm:p-6 space-y-4">
                         <div className="flex items-center justify-between border-b border-gray-100 pb-3 dark:border-gray-800">
                             <div>
                                 <h3 className="text-lg font-bold text-gray-900 dark:text-white">{actionTitle()}</h3>
@@ -193,7 +193,7 @@ export const SupervisorActions = () => {
 
             <div className="rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900 overflow-hidden">
                 {inspections.length === 0 ? (
-                    <div className="p-8 text-center text-slate-500 dark:text-slate-400">No hay inspecciones</div>
+                    <div className="p-5 text-center text-slate-500 dark:text-slate-400">No hay inspecciones</div>
                 ) : (
                     <div className="overflow-x-auto">
                         <table className="w-full text-sm">

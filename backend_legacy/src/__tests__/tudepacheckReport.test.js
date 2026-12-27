@@ -20,6 +20,10 @@ test('usa la marca de la plantilla, una sola firma y el contacto en cada hoja', 
     expect(html).not.toMatch(/DEPAINSPECT|CURIEL|Crítica|Inspección registrada/);
     expect(count(html, '900 000 000')).toBe(count(html, '<section class="page'));
     expect(count(html, 'class="signature-single"')).toBe(1);
+    expect(count(html, '<h2>Información general</h2>')).toBe(1);
+    expect(html).not.toMatch(/recomendaci|Informe de inspección<\/h2>|class="conclusions-group"/i);
+    const drafted = { ...current, conclusionHighlights: [{ category: 'Acabados de arquitectura', priority: 'A corregir', fact: 'Dato', action: 'Pintar' }] };
+    expect(buildInspectionReportHtml(drafted, { preview: true })).not.toContain('A corregir: Dato');
     expect(html).toContain(current.adminSignature.url);
     expect(html).not.toContain(current.inspectorSignature.signatureUrl);
     expect(buildInspectionReportHtml({ ...current, contact: { phone: null, email: null } }, { preview: true })).not.toContain('class="ft-contact');

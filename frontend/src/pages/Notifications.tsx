@@ -139,7 +139,7 @@ export const Notifications = () => {
             {/* Notifications List */}
             <div className="card space-y-3 overflow-hidden p-4">
                 {filteredNotifications.length === 0 ? (
-                    <div className="py-12 text-center text-gray-500 dark:text-gray-400">
+                    <div className="py-6 sm:py-10 text-center text-gray-500 dark:text-gray-400">
                         <div className="mb-4 flex justify-center">
                             <CustomIcon name="bell" size="lg" tone="mist" />
                         </div>

@@ -592,7 +592,7 @@ describe('Inspection Execution Endpoints', () => {
                 .expect(({ body }) => expect(body.data.reviewed).toBe(true));
             const after = await snapshot();
             expect(after.version).not.toBe(before.version);
-            expect(buildInspectionReportHtml(after.report, { preview: true })).toContain('A corregir: El drenaje no opera.');
+            expect(buildInspectionReportHtml(after.report, { preview: true })).toContain(reviewed.generalConclusion);
             expect(after.report.summary.generalConclusion).toBe(reviewed.generalConclusion);
 
             await request(app).put(`${url}/execution/observations/${updatedFinding.body.data.observation.id}`).set('Authorization', admin)

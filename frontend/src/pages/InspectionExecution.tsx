@@ -721,7 +721,7 @@ export const InspectionExecution = () => {
     ];
 
     return (
-        <div className="flex min-h-[calc(100vh-8rem)] flex-col pb-24 lg:pb-10">
+        <div className="flex min-h-[calc(100vh-8rem)] flex-col pb-20 lg:pb-6">
             <ConfirmDialog />
             {draftScope !== restoredDraftScope && canManageExecutionContent(inspection, user) && (
                 <div className="mb-3 flex flex-wrap items-center gap-2 text-sm" role="status">
@@ -819,7 +819,7 @@ export const InspectionExecution = () => {
                 </div>
             )}
             {/* 6 Modules Grid */}
-            <div className="mt-4 flex-1">
+            <div className="flex-1">
                 <ModuleGrid modules={moduleDefinitions} activeModule={activeModule} onActiveModuleChange={setActiveModule}>
                     <ModuleEdificio
                         accountId={accountId} inspectionId={id}
@@ -886,7 +886,6 @@ export const InspectionExecution = () => {
                     <ModuleConsideraciones
                         summaryForm={summaryForm}
                         savedConclusion={savedReportTexts.generalConclusion}
-                        savedRecommendations={savedReportTexts.finalRecommendations}
                         busyAction={busyAction}
                         canEdit={canEditExecutionContent}
                         onSummaryChange={(update) => {
@@ -903,7 +902,7 @@ export const InspectionExecution = () => {
             </div>
 
             {/* Bottom bar: Connection status + Terminado button */}
-            <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-gray-200 bg-white/95 px-4 py-3 backdrop-blur-sm dark:border-gray-700 dark:bg-gray-900/95 lg:hidden">
+            <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-gray-200 bg-white/95 px-3 py-2 backdrop-blur-sm dark:border-gray-700 dark:bg-gray-900/95 lg:hidden">
                 <div className="flex items-center justify-between gap-3">
                     {/* Offline/Online toggle */}
                     <div className="flex items-center gap-2">

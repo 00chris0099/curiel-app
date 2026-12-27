@@ -20,8 +20,8 @@ export const Navbar = ({ onMenuClick }: NavbarProps) => {
     };
 
     return (
-        <nav className="sticky top-0 z-40 border-b border-gray-200 bg-white/95 backdrop-blur-sm dark:border-gray-800 dark:bg-gray-950/95">
-            <div className="flex h-16 items-center justify-between px-4 sm:px-6">
+        <nav className="relative z-40 border-b border-gray-200 bg-white/95 backdrop-blur-sm dark:border-gray-800 dark:bg-gray-950/95">
+            <div className="flex h-12 items-center justify-between px-3 sm:h-14 sm:px-6">
                 {/* Left: hamburger + logo (mobile) */}
                 <div className="flex items-center gap-3">
                     <button

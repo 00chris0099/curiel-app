@@ -141,7 +141,6 @@ export const InspectionAreaDetail = () => {
     const areaPhotoForm = photoDraft.value ?? emptyAreaPhotoForm;
     const savedObservation = observationDraft.value?.base;
     const observationDescriptionInvalid = reportTextState('observationDescription', observationForm.description, savedObservation?.description).invalid;
-    const observationRecommendationInvalid = reportTextState('observationRecommendation', observationForm.recommendation, savedObservation?.recommendation).invalid;
     const photoCaptionInvalid = reportTextState('photoCaption', areaPhotoForm.caption).invalid;
     const editingObservationId = observationDraft.value?.targetId ?? null;
     const [isSaving, setIsSaving] = useState(false);
@@ -335,7 +334,7 @@ export const InspectionAreaDetail = () => {
         event.preventDefault();
         const draft = observationDraft.value;
         if (!id || !areaId || !draft || !canEditExecutionContent || isSavingObservation) return;
-        if (observationDescriptionInvalid || observationRecommendationInvalid) return;
+        if (observationDescriptionInvalid) return;
         const payload = {
             areaId: resolvedAreaId || areaId, title: draft.values.title.trim(), description: draft.values.description.trim(),
             severity: draft.values.severity, type: draft.values.type, recommendation: draft.values.recommendation.trim() || null,
@@ -488,8 +487,8 @@ export const InspectionAreaDetail = () => {
 
     if (errorMessage || !selectedArea) {
         return (
-            <div className="space-y-6">
-                <div className="card text-center py-12">
+            <div className="space-y-3 sm:space-y-5">
+                <div className="card text-center py-6 sm:py-10">
                     <p className="text-red-600">{errorMessage || 'Área no encontrada'}</p>
                     <button
                         onClick={() => navigate(`/inspections/${id}/execute`, { state: { selectedAreaId: areaId } })}
@@ -735,24 +734,10 @@ export const InspectionAreaDetail = () => {
                                 <ReportTextFeedback id="area-observation-description-count" kind="observationDescription"
                                     value={observationForm.description} saved={savedObservation?.description} />
                             </div>
-                            <details className="md:col-span-2" open={observationRecommendationInvalid || undefined}>
-                                <summary className="cursor-pointer text-sm font-semibold">Recomendación (opcional)</summary>
-                                <label htmlFor="area-observation-recommendation" className="sr-only">Recomendación del hallazgo</label>
-                                <textarea id="area-observation-recommendation" rows={3} value={observationForm.recommendation}
-                                    className="input mt-2" aria-describedby="area-observation-recommendation-count"
-                                    aria-invalid={observationRecommendationInvalid || undefined}
-                                    onChange={(event) => {
-                                        const recommendation = event.target.value;
-                                        if (guardReportTextEdit('observationRecommendation', observationForm.recommendation, recommendation))
-                                            setObservationForm(prev => ({ ...prev, recommendation }));
-                                    }} />
-                                <ReportTextFeedback id="area-observation-recommendation-count" kind="observationRecommendation"
-                                    value={observationForm.recommendation} saved={savedObservation?.recommendation} />
-                            </details>
                         </div>
                         {canEditExecutionContent && (
                             <div className="mt-3 flex flex-col gap-2 sm:flex-row">
-                                <button type="submit" className="btn btn-primary" disabled={isSavingObservation || observationDescriptionInvalid || observationRecommendationInvalid}>
+                                <button type="submit" className="btn btn-primary" disabled={isSavingObservation || observationDescriptionInvalid}>
                                     {editingObservationId ? 'Actualizar' : 'Guardar'} observación
                                 </button>
                                 <button
@@ -815,7 +800,7 @@ export const InspectionAreaDetail = () => {
                 <p className="mb-4 text-sm text-gray-500 dark:text-gray-400">
                     Marca una foto como principal para darle una página propia. Vincula las fotos de hallazgos a su observación para incluir su prioridad y descripción en el PDF.
                 </p>
-                <fieldset disabled={isSavingPhoto || photoPicker.receiving} className="mb-6 min-w-0 space-y-4">
+                <fieldset disabled={isSavingPhoto || photoPicker.receiving} className="mb-3 sm:mb-5 min-w-0 space-y-4">
                     {pendingPhoto && (
                         <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-gray-700 dark:bg-gray-900">
                             <div className="grid aspect-[4/3] max-h-72 place-items-center overflow-hidden bg-slate-900">

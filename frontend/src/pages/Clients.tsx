@@ -210,7 +210,7 @@ export const Clients = () => {
     }
 
     return (
-        <div className="space-y-6 pb-10 animate-in fade-in duration-300">
+        <div className="space-y-3 sm:space-y-5 pb-10 animate-in fade-in duration-300">
             <ConfirmDialog />
 
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -227,7 +227,7 @@ export const Clients = () => {
             {/* Form Modal */}
             {isFormVisible && (
                 <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm p-4 animate-in fade-in duration-200 overflow-y-auto">
-                    <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-gray-200 bg-white p-6 shadow-2xl dark:border-gray-800 dark:bg-gray-900">
+                    <div className="w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-2xl border border-gray-200 bg-white p-4 sm:p-6 shadow-2xl dark:border-gray-800 dark:bg-gray-900">
                         <div className="flex items-center justify-between border-b border-gray-100 pb-3 dark:border-gray-800">
                             <h2 className="text-lg font-bold text-gray-900 dark:text-white">{isEditing ? 'Editar Cliente' : 'Nuevo Cliente'}</h2>
                             <button
@@ -404,13 +404,13 @@ export const Clients = () => {
             {/* Filters */}
             <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
                 <div className="relative flex-1">
-                    <CustomIcon name="search" size="sm" tone="mist" />
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2"><CustomIcon name="search" size="xs" tone="mist" /></span>
                     <input
                         type="text"
                         placeholder="Buscar por nombre, documento o email..."
                         value={search}
                         onChange={(e) => setSearch(e.target.value)}
-                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 py-3 pl-10 pr-4 text-sm text-slate-900 dark:text-slate-100 focus:border-[#17324a] focus:outline-none focus:ring-2 focus:ring-[#17324a]/20"
+                        className="w-full rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 py-2.5 pl-11 pr-4 text-sm text-slate-900 dark:text-slate-100 focus:border-[#17324a] focus:outline-none focus:ring-2 focus:ring-[#17324a]/20"
                     />
                 </div>
                 <select

@@ -105,7 +105,7 @@ export const ModuleEdificio = memo(({
                     </div>
                 </div>
             ) : (
-                <div className="rounded-2xl border border-dashed border-gray-300 bg-gray-50 p-6 text-center dark:border-gray-600 dark:bg-gray-900/40">
+                <div className="rounded-2xl border border-dashed border-gray-300 bg-gray-50 p-4 sm:p-6 text-center dark:border-gray-600 dark:bg-gray-900/40">
                     <CustomIcon name="buildings" size="md" tone="mist" />
                     <p className="mt-2 text-sm text-gray-500 dark:text-gray-400">No hay foto del edificio registrada.</p>
                 </div>

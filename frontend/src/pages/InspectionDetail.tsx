@@ -268,8 +268,8 @@ export const InspectionDetail = () => {
 
     if (!inspection) {
         return (
-            <div className="space-y-6 animate-in fade-in duration-300">
-                <div className="card py-12 text-center">
+            <div className="space-y-3 sm:space-y-5 animate-in fade-in duration-300">
+                <div className="card py-6 sm:py-10 text-center">
                     <div className="mb-4 flex justify-center">
                         <CustomIcon name="database" size="lg" tone="mist" />
                     </div>
@@ -302,10 +302,10 @@ export const InspectionDetail = () => {
     const activeStepIdx = currentStepIndex >= 0 ? currentStepIndex : (inspection.status === 'finalizada' ? 3 : 0);
 
     return (
-        <div className="space-y-6 pb-12 animate-in fade-in duration-300">
+        <div className="space-y-3 sm:space-y-5 pb-12 animate-in fade-in duration-300">
             {/* Header section */}
-            <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex items-center gap-3">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
                     <button
                         onClick={() => navigate('/inspections')}
                         className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-gray-200 bg-white text-gray-600 shadow-sm transition-colors hover:bg-gray-50 dark:border-gray-800 dark:bg-gray-900 dark:text-gray-300 dark:hover:bg-gray-800"
@@ -315,7 +315,7 @@ export const InspectionDetail = () => {
                     </button>
                     <div>
                         <div className="flex flex-wrap items-center gap-2">
-                            <h1 className="text-xl font-bold tracking-tight text-gray-900 dark:text-white sm:text-2xl">{inspection.projectName}</h1>
+                            <h1 className="text-lg font-bold leading-tight tracking-tight text-gray-900 [text-wrap:wrap] dark:text-white sm:text-2xl">{inspection.projectName}</h1>
                             <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-xs font-semibold uppercase tracking-wider ${statusBadgeStyles[inspection.status] || 'bg-gray-100 text-gray-700'}`}>
                                 <CustomIcon name={inspectionStatusIconMap[inspection.status] ?? 'clipboard-check'} size="xs" tone="mist" />
                                 {inspectionStatusLabels[inspection.status] || inspection.status}
@@ -332,9 +332,9 @@ export const InspectionDetail = () => {
                     {canDownloadReport && (
                         <button
                             onClick={() => setReportView({ scope: detailScope })}
-                            className="btn btn-secondary flex items-center gap-2 text-xs"
+                            className="btn btn-primary flex min-h-11 w-full items-center gap-2 text-sm sm:w-auto"
                         >
-                            <CustomIcon name="clipboard-check" size="xs" tone="cream" />
+                            <CustomIcon name="clipboard-check" size="xs" tone="white" />
                             <span>Ver informe</span>
                         </button>
                     )}
@@ -403,9 +403,9 @@ export const InspectionDetail = () => {
             )}
 
             {/* Grid Layout: Main info (8 cols) + Side cards (4 cols) */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="grid grid-cols-1 gap-3 sm:gap-5 lg:grid-cols-12">
                 {/* Main 8 Cols */}
-                <div className="space-y-6 lg:col-span-8">
+                <div className="space-y-3 sm:space-y-5 lg:col-span-8">
                     {/* Client & Project Overview Card */}
                     <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-gray-900">
                         <div className="mb-4 flex items-center justify-between border-b border-gray-100 pb-3 dark:border-gray-800">
@@ -587,7 +587,7 @@ export const InspectionDetail = () => {
                 </div>
 
                 {/* Right Side 4 Cols */}
-                <div className="space-y-6 lg:col-span-4">
+                <div className="space-y-3 sm:space-y-5 lg:col-span-4">
                     {/* Assigned Team Card */}
                     <div className="rounded-xl border border-gray-200 bg-white p-5 shadow-sm dark:border-gray-800 dark:bg-gray-900">
                         <h3 className="mb-4 text-base font-bold text-gray-900 dark:text-white border-b border-gray-100 pb-3 dark:border-gray-800 flex items-center gap-2">

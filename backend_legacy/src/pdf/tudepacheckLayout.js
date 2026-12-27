@@ -25,7 +25,7 @@ h2 { font-size:18px; letter-spacing:0; }
 .ft-contact span { display:flex; align-items:center; gap:7px; }
 .ft .ft-contact svg { position:static; width:18px; height:18px; }
 .metric-sheet { display:grid; grid-template-columns:240px minmax(0,1fr); gap:14px; margin-top:28px; }
-.metric-table { font-size:13px; border:1px solid var(--line); }
+.metric-table { align-self:start; font-size:13px; border:1px solid var(--line); }
 .metric-row { display:grid; grid-template-columns:minmax(0,1fr) 62px; border-top:1px solid var(--line); overflow:hidden; }
 .metric-row:nth-child(odd) { background:#eef1f6; }
 .metric-row > div { display:flex; align-items:center; justify-content:center; text-align:center; line-height:1.15; padding:0 4px; min-width:0; }
@@ -36,8 +36,14 @@ h2 { font-size:18px; letter-spacing:0; }
 .metric-plan { position:relative; min-height:360px; border-radius:6px; background:#eef1f6; overflow:hidden; }
 .metric-plan .ph,.metric-plan img { position:absolute; inset:0; width:100%; height:100%; }
 .metric-plan .missing { height:100%; font-size:15px; }
+.hero .principal-v3 .ph { height:auto; }
+.hero .principal-v3 .ph img { display:block; width:auto; height:auto; max-width:100%; max-height:725px; margin:0 auto; }
+.gallery .grid { height:auto; grid-template-rows:none; grid-auto-rows:auto; align-content:start; row-gap:22px; }
+.gallery .ob { height:auto; }
+.gallery .ob .ph { height:auto; }
+.gallery .ob .ph img { display:block; width:100%; height:auto; max-height:310px; object-fit:contain; }
 .metric-text { margin-top:22px; font-size:15px; line-height:1.7; white-space:pre-wrap; }
-.signature-single { width:75mm; margin:7mm auto 0; }
+.signature-single { width:75mm; margin:12mm auto 0; text-align:center; }
 .signature-single .ph { height:32mm; }
 .signature-single img { width:100%; height:100%; object-fit:contain; }
 `;

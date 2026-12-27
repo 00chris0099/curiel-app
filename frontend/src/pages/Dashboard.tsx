@@ -54,7 +54,7 @@ export const Dashboard = () => {
     ];
 
     return (
-        <div className="space-y-6 pb-10 animate-in fade-in slide-in-from-bottom-2 duration-300">
+        <div className="space-y-3 sm:space-y-5 pb-10 animate-in fade-in slide-in-from-bottom-2 duration-300">
             {/* Header */}
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -77,19 +77,19 @@ export const Dashboard = () => {
             </div>
 
             {/* Stat cards */}
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2 sm:gap-4 lg:grid-cols-4">
                 {statCards.map((stat) => (
                     <div
                         key={stat.title}
-                        className="rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-gray-900 sm:p-5"
+                        className="flex items-center gap-3 rounded-lg border border-gray-200 bg-white p-3 dark:border-gray-800 dark:bg-gray-900 sm:p-4"
                     >
                         <div className="flex items-center justify-between">
                             <div className={`flex h-10 w-10 items-center justify-center rounded-lg ${stat.bgColor}`}>
                                 <CustomIcon name={stat.icon} size="xs" tone="cream" />
                             </div>
                         </div>
-                        <div className="mt-3">
-                            <p className="text-2xl font-bold text-gray-900 dark:text-white">{stat.value}</p>
+                        <div className="min-w-0">
+                            <p className="text-xl font-bold leading-tight text-gray-900 dark:text-white">{stat.value}</p>
                             <p className="text-xs text-gray-500 dark:text-gray-400">{stat.title}</p>
                         </div>
                     </div>
@@ -97,7 +97,7 @@ export const Dashboard = () => {
             </div>
 
             {/* Main content grid */}
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-3 sm:gap-5 lg:grid-cols-3">
                 {/* Recent inspections - 2/3 width */}
                 <div className="lg:col-span-2">
                     <div className="rounded-lg border border-gray-200 bg-white dark:border-gray-800 dark:bg-gray-900">

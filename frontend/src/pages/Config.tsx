@@ -218,7 +218,7 @@ export const Config = () => {
     const typeConfig = getTypeConfig()[activeTab];
 
     return (
-        <div className="space-y-6 pb-10 animate-in fade-in duration-300">
+        <div className="space-y-3 sm:space-y-5 pb-10 animate-in fade-in duration-300">
             <ConfirmDialog />
             <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
                 <div>
@@ -388,7 +388,7 @@ export const Config = () => {
             {showCreateModal && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" role="dialog" aria-modal="true">
                     <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setShowCreateModal(false)} />
-                    <div className="relative z-10 w-full max-w-md rounded-lg border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-800 dark:bg-gray-900">
+                    <div className="relative z-10 w-full max-w-md rounded-lg border border-gray-200 bg-white p-4 sm:p-6 shadow-xl dark:border-gray-800 dark:bg-gray-900">
                         <h2 className="text-lg font-bold text-gray-900 dark:text-white">Nueva {activeTab === 'secret_tokens' ? 'Secret Token' : 'API Key'}</h2>
                         <div className="mt-5 space-y-3">
                             <div><label className="mb-1 block text-xs font-medium text-gray-600 dark:text-gray-400">Nombre</label><input type="text" className="input" placeholder="Ej: integración interna" value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value })} autoFocus /></div>
@@ -406,7 +406,7 @@ export const Config = () => {
             {newKeyData && (
                 <div className="fixed inset-0 z-[100] flex items-center justify-center p-4" role="dialog" aria-modal="true">
                     <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" onClick={() => setNewKeyData(null)} />
-                    <div className="relative z-10 w-full max-w-md rounded-lg border border-gray-200 bg-white p-6 shadow-xl dark:border-gray-800 dark:bg-gray-900">
+                    <div className="relative z-10 w-full max-w-md rounded-lg border border-gray-200 bg-white p-4 sm:p-6 shadow-xl dark:border-gray-800 dark:bg-gray-900">
                         <h2 className="text-lg font-bold text-gray-900 dark:text-white">Key creada</h2>
                         <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm font-medium text-amber-700 dark:border-amber-800 dark:bg-amber-900/20 dark:text-amber-400">
                             Guarda esta key. No podras verla de nuevo.

@@ -169,7 +169,7 @@ export const NotificationDropdown = () => {
 
         if (latestNotifications.length === 0) {
             return (
-                <div className="px-5 py-10 text-center">
+                <div className="px-5 py-6 text-center">
                     <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
                         <CustomIcon name="bell" size="xs" tone="mist" variant="plain" />
                     </div>
@@ -263,7 +263,7 @@ export const NotificationDropdown = () => {
         <div className="relative">
             <button
                 ref={buttonRef}
-                className="relative rounded-2xl border border-slate-200 bg-white p-2.5 transition-colors hover:bg-slate-50 focus:outline-none focus:ring-2 focus:ring-primary-500 focus:ring-offset-2 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+                className="relative flex h-9 w-9 items-center justify-center rounded-lg transition-colors hover:bg-gray-100 focus:outline-none focus:ring-2 focus:ring-primary-500 dark:hover:bg-gray-800"
                 aria-label="Notificaciones"
                 aria-expanded={isOpen}
                 onClick={handleToggle}

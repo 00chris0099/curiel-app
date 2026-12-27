@@ -130,11 +130,7 @@ it('impide escribir o pegar más del límite sin recortar lo que ya está escrit
     expect(description).toHaveValue(valid);
     expect(screen.getByText('500/500 caracteres')).toBeInTheDocument();
     expect(save).toBeEnabled();
-    const recommendation = screen.getByLabelText('Recomendación del hallazgo');
-    fireEvent.change(recommendation, { target: { value: 'x'.repeat(350) } });
-    fireEvent.change(recommendation, { target: { value: 'x'.repeat(352) } });
-    expect(recommendation).toHaveValue('x'.repeat(350));
-    expect(save).toBeEnabled();
+    expect(screen.queryByText(/Recomendación/)).not.toBeInTheDocument();
 });
 
 it('edita el catálogo sin señal y recupera el texto al volver a abrirlo', async () => {

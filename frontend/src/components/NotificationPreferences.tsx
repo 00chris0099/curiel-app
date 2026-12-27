@@ -65,7 +65,7 @@ export const NotificationPreferences = () => {
 
     if (isLoading) {
         return (
-            <div className="card p-6">
+            <div className="card p-4 sm:p-6">
                 <div className="animate-pulse space-y-4">
                     <div className="h-4 w-48 rounded bg-slate-200" />
                     <div className="h-4 w-32 rounded bg-slate-200" />
@@ -78,7 +78,7 @@ export const NotificationPreferences = () => {
     if (!preferences) return null;
 
     return (
-        <div className="card space-y-6 p-6">
+        <div className="card space-y-3 sm:space-y-5 p-4 sm:p-6">
             <div>
                 <h3 className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
                     Preferencias de notificacion
