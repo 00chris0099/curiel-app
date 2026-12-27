@@ -14,7 +14,6 @@ const clientRoutes = require('./clientRoutes');
 const alertRoutes = require('./alertRoutes');
 const suspensionRoutes = require('./suspensionRoutes');
 const evaluationRoutes = require('./evaluationRoutes');
-const apiKeyRoutes = require('./apiKeyRoutes');
 const adminSettingsRoutes = require('./adminSettingsRoutes');
 const pdfTemplateRoutes = require('./pdfTemplateRoutes');
 const googleAuthRoutes = require('./googleAuthRoutes');
@@ -57,7 +56,6 @@ router.use('/clients', clientRoutes);
 router.use('/alerts', alertRoutes);
 router.use('/suspensions', suspensionRoutes);
 router.use('/evaluations', evaluationRoutes);
-router.use('/config/api-keys', apiKeyRoutes);
 router.use('/admin/settings', adminSettingsRoutes);
 router.use('/pdf-templates', pdfTemplateRoutes);
 

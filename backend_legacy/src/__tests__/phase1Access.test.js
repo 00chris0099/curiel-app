@@ -13,10 +13,6 @@ jest.mock('../lib/databases', () => ({
         auth: { user: { findUnique: jest.fn() } },
         inspecciones: { inspection: { findUnique: jest.fn() } },
         media: { $transaction: jest.fn(), photo: { findUnique: jest.fn(), findMany: jest.fn(), delete: jest.fn() } },
-        admin: { apiKey: {
-            findMany: jest.fn(), count: jest.fn(), findUnique: jest.fn(),
-            create: jest.fn(), update: jest.fn()
-        } }
     }
 }));
 jest.mock('../middlewares/auditLog', () => ({ createAuditLog: jest.fn() }));
@@ -47,7 +43,6 @@ app.use(express.json());
 app.use('/api/v1/inspections', require('../routes/inspectionRoutes'));
 app.use('/api/v1/photos', require('../routes/photoRoutes'));
 app.use('/api/v1/auth', require('../routes/googleAuthRoutes'));
-app.use('/api/v1/config/api-keys', require('../routes/apiKeyRoutes'));
 app.use(errorHandler);
 
 const inspectionId = randomUUID();
@@ -67,7 +62,6 @@ const photoPath = `/api/v1/photos/${photoId}`;
 const authPath = '/api/v1/auth/google';
 const drivePath = `${inspectionPath}/report/download-and-drive`;
 const version = 'a'.repeat(64);
-const keysPath = '/api/v1/config/api-keys';
 let inspection;
 let photo;
 let googleClient;
@@ -187,26 +181,6 @@ test('la vista previa es privada y no ocupa la cola si existe el PDF de esa vers
         .expect('Referrer-Policy', 'no-referrer').expect('X-Report-Version', version).expect(200);
     expect(reportService.findExport).toHaveBeenCalledWith(expect.objectContaining({ version }), 'pdf');
     expect(reportService.queueExport).not.toHaveBeenCalled();
-});
-
-test('las claves API se muestran completas al crear y se enmascaran en las demás respuestas', async () => {
-    const stored = { id: randomUUID(), name: 'Integración', key: 'curiel_secret_for_test_only' };
-    prisma.admin.apiKey.findMany.mockResolvedValue([stored]);
-    prisma.admin.apiKey.count.mockResolvedValue(1);
-    prisma.admin.apiKey.findUnique.mockResolvedValue(stored);
-    prisma.admin.apiKey.update.mockResolvedValue(stored);
-    prisma.admin.apiKey.create.mockImplementation(async ({ data }) => ({ ...stored, ...data }));
-    const auth = bearer(actors.admin);
-    const created = await request(app).post(keysPath).set('Authorization', auth).send({ name: stored.name }).expect(201);
-    expect(created.body.data.key).toMatch(/^curiel_[0-9a-f]{64}$/);
-    const list = await request(app).get(keysPath).set('Authorization', auth).expect(200);
-    const detail = await request(app).get(`${keysPath}/${stored.id}`).set('Authorization', auth).expect(200);
-    const updated = await request(app).put(`${keysPath}/${stored.id}`).set('Authorization', auth).send({ name: stored.name }).expect(200);
-    const revoked = await request(app).post(`${keysPath}/${stored.id}/revoke`).set('Authorization', auth).expect(200);
-    for (const key of [list.body.data[0], detail.body.data, updated.body.data, revoked.body.data]) {
-        expect(key).not.toHaveProperty('key');
-        expect(key.keyPreview).toContain('...');
-    }
 });
 
 test('Google rechaza JWT en URL, estados sin cookie y replays de un estado válido', async () => {

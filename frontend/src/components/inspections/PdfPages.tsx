@@ -50,7 +50,7 @@ export function PdfPages({ file }: { file: Blob }) {
         let cancelled = false;
         let pdf: PDFDocumentProxy | undefined;
         void (async () => {
-            const { getPdfDocument } = await import('../../features/pdf-editor/utils/pdfSetup');
+            const { getPdfDocument } = await import('../../utils/pdfDocument');
             const opened = await getPdfDocument(await file.arrayBuffer());
             if (cancelled) { void opened.destroy(); return; }
             pdf = opened;
