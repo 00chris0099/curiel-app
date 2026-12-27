@@ -1,6 +1,6 @@
 import type { CreateInspectionPhotoDto, InspectionObservation, InspectionPhoto, ObservationSeverity } from '../types'
 import { fieldsChanged, photoFields } from '../utils/offlineEdits'
-import { prepareInspectionPhoto, type PhotoPoint } from '../utils/inspectionPhotoInput'
+import { prepareInspectionPhoto, type PhotoPoint, type PhotoStroke } from '../utils/inspectionPhotoInput'
 import { addObservationEditorChanges, createLocalId, getServerIdForLocalId, newPhotoIdentity } from '../utils/offlineDb'
 import { assertReportText, normalizeReportText } from '../utils/reportTextLimits'
 
@@ -20,6 +20,7 @@ export type ObservationCaptureDraft = {
     isMain?: boolean
     turns?: number
     marks?: PhotoPoint[]
+    strokes?: PhotoStroke[]
 }
 
 export function newObservationCapture(areaId: string, observation?: InspectionObservation): ObservationCaptureDraft {
@@ -82,7 +83,7 @@ export async function saveObservationCapture(accountId: string, inspectionId: st
             caption: observationId ? undefined : description || 'Evidencia fotográfica',
             isMain: draft.isMain || undefined,
         }
-        const file = await prepareInspectionPhoto(draft.file, draft.turns, draft.marks)
+        const file = await prepareInspectionPhoto(draft.file, draft.turns, draft.marks, draft.strokes)
         const { clientId, waitsFor } = await newPhotoIdentity(accountId, inspectionId, draft.file, data)
         items.push({
             inspectionId, entityType: 'photo', action: 'create', data, clientId,

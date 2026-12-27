@@ -59,7 +59,7 @@ const DashboardLayout = ({ children }: { children: ReactNode }) => {
       <div className={`transition-all duration-300 ${isCollapsed ? 'lg:pl-16' : 'lg:pl-64'}`}>
         <Navbar onMenuClick={() => setIsSidebarOpen(!isSidebarOpen)} />
 
-        <main className="p-4 sm:p-6">
+        <main className="p-3 sm:p-6">
           <div className="mx-auto w-full max-w-7xl">
             <UnsavedPhotoRecovery />
             {accountId && ['/dashboard', '/inspections'].includes(pathname) && <PhoneCaptureResume accountId={accountId} />}

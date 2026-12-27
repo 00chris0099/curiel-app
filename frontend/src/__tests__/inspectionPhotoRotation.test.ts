@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCaptureThumbnail, getPhotoRotation, prepareInspectionPhoto } from '../utils/inspectionPhotoInput';
+import { createCaptureThumbnail, getPhotoRotation, paintPhotoMarks, prepareInspectionPhoto } from '../utils/inspectionPhotoInput';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -21,6 +21,24 @@ describe('giro de la evidencia fotográfica', () => {
     it('normaliza vueltas completas y giros en sentido contrario', () => {
         expect(getPhotoRotation(600, 800, 4)).toEqual({ width: 600, height: 800, angle: 0 });
         expect(getPhotoRotation(600, 800, -1)).toEqual(getPhotoRotation(600, 800, 3));
+    });
+});
+
+describe('pincel sobre la foto', () => {
+    it('dibuja cada trazo con su color, en proporción a la foto, y un toque deja un punto', () => {
+        const drawn: unknown[] = [];
+        const context = {
+            beginPath: vi.fn(), arc: vi.fn(), stroke() { drawn.push([this.strokeStyle, this.lineWidth]); }, strokeStyle: '', lineWidth: 0,
+            moveTo: (x: number, y: number) => drawn.push(['desde', x, y]), lineTo: (x: number, y: number) => drawn.push(['hasta', x, y]),
+        };
+        paintPhotoMarks(context as unknown as CanvasRenderingContext2D, 2000, 1000, [], [
+            { color: '#e11d2e', points: [{ x: 0, y: 0.5 }, { x: 1, y: 1 }] },
+            { color: '#facc15', points: [{ x: 0.5, y: 0.5 }] },
+        ]);
+        expect(drawn).toEqual([
+            ['desde', -1000, 0], ['hasta', 1000, 500], ['#e11d2e', 14],
+            ['desde', 0, 0], ['hasta', 0, 0], ['#facc15', 14],
+        ]);
     });
 });
 

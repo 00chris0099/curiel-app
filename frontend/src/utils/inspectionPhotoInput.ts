@@ -5,6 +5,7 @@ const maxCapturePreviewPixels = 16_000_000
 const maxPhotoDecodePixels = 24_000_000
 // Phones that shoot at 48-50 MP. Only decoded on an explicit save, once the draft is already stored.
 const maxPhotoPixels = 52_000_000
+export const photoStrokeWidth = 0.014
 export const photoGalleryAccept = 'image/jpeg,image/png,image/webp,.heic,.heif'
 
 async function imageType(file: File) {
@@ -112,7 +113,40 @@ export function unrotatePhotoPoint({ x, y }: PhotoPoint, quarterTurns: number): 
     }
 }
 
-async function convertToJpeg(file: File, quarterTurns: number, marks: readonly PhotoPoint[]) {
+export type PhotoStroke = { color: string; points: PhotoPoint[] }
+
+// Shared by the brush screen and the saved photo, so what the inspector sees is what the report shows.
+// The origin must be at the center of the photo.
+export function paintPhotoMarks(context: CanvasRenderingContext2D, width: number, height: number, marks: readonly PhotoPoint[], strokes: readonly PhotoStroke[]) {
+    const place = ({ x, y }: PhotoPoint) => [(x - 0.5) * width, (y - 0.5) * height] as const
+    const shortest = Math.min(width, height)
+    // Circles come from drafts made before the brush.
+    const radius = Math.max(10, shortest * 0.044)
+    for (const mark of marks) {
+        context.beginPath()
+        context.arc(...place(mark), radius, 0, 2 * Math.PI)
+        context.lineWidth = Math.max(4, radius * 0.21)
+        context.strokeStyle = '#ffffff'
+        context.stroke()
+        context.lineWidth = Math.max(2, radius * 0.12)
+        context.strokeStyle = '#d31637'
+        context.stroke()
+    }
+    context.lineCap = 'round'
+    context.lineJoin = 'round'
+    context.lineWidth = Math.max(3, shortest * photoStrokeWidth)
+    for (const { color, points } of strokes) {
+        if (!points.length) continue
+        context.strokeStyle = color
+        context.beginPath()
+        context.moveTo(...place(points[0]))
+        // A tap leaves a dot.
+        for (const point of points.length > 1 ? points.slice(1) : points) context.lineTo(...place(point))
+        context.stroke()
+    }
+}
+
+async function convertToJpeg(file: File, quarterTurns: number, marks: readonly PhotoPoint[], strokes: readonly PhotoStroke[]) {
     let source: ImageBitmap | HTMLImageElement | undefined
     let url: string | undefined
     let canvas: HTMLCanvasElement | undefined
@@ -143,17 +177,7 @@ async function convertToJpeg(file: File, quarterTurns: number, marks: readonly P
         context.translate(canvas.width / 2, canvas.height / 2)
         context.rotate(rotation.angle)
         context.drawImage(source, -width / 2, -height / 2, width, height)
-        const radius = Math.max(10, Math.min(width, height) * 0.044)
-        for (const mark of marks) {
-            context.beginPath()
-            context.arc((mark.x - 0.5) * width, (mark.y - 0.5) * height, radius, 0, 2 * Math.PI)
-            context.lineWidth = Math.max(4, radius * 0.21)
-            context.strokeStyle = '#ffffff'
-            context.stroke()
-            context.lineWidth = Math.max(2, radius * 0.12)
-            context.strokeStyle = '#d31637'
-            context.stroke()
-        }
+        paintPhotoMarks(context, width, height, marks, strokes)
         if ('close' in source) {
             source.close()
             source = undefined
@@ -171,7 +195,7 @@ async function convertToJpeg(file: File, quarterTurns: number, marks: readonly P
     }
 }
 
-export async function prepareInspectionPhoto(file: File, quarterTurns = 0, marks: readonly PhotoPoint[] = []): Promise<File> {
+export async function prepareInspectionPhoto(file: File, quarterTurns = 0, marks: readonly PhotoPoint[] = [], strokes: readonly PhotoStroke[] = []): Promise<File> {
     const type = await imageType(file)
     if (!type) throw new PhotoInputError('La captura no está en un formato admitido. Usa JPG, PNG o WebP; puedes conservar el original.')
     const size = await dimensions(file)
@@ -179,13 +203,13 @@ export async function prepareInspectionPhoto(file: File, quarterTurns = 0, marks
         throw new PhotoInputError('Esta foto tiene demasiada resolución para procesarla sin riesgo en el teléfono. Conserva el original y toma otra con menor resolución (por ejemplo, 12 MP) o adjunta una copia más pequeña desde Galería.')
     }
     const oversized = size && size.width * size.height > 12_000_000
-    if (type === 'heif' || file.size > maxPhotoBytes || oversized || quarterTurns % 4 !== 0 || marks.length) {
+    if (type === 'heif' || file.size > maxPhotoBytes || oversized || quarterTurns % 4 !== 0 || marks.length || strokes.length) {
         try {
-            return await convertToJpeg(file, quarterTurns, marks)
+            return await convertToJpeg(file, quarterTurns, marks, strokes)
         } catch {
             throw new PhotoInputError(type === 'heif'
                 ? 'Este equipo no pudo convertir la foto HEIC/HEIF. Guarda el original y vuelve a adjuntarlo como JPG.'
-                : quarterTurns % 4 !== 0 || marks.length
+                : quarterTurns % 4 !== 0 || marks.length || strokes.length
                     ? 'No se pudo preparar la foto editada. Conserva el original o deshaz el giro y las marcas.'
                     : 'No se pudo reducir esta foto al límite de 10 MB. Guarda el original y adjunta una copia más pequeña.')
         }

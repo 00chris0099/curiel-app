@@ -178,7 +178,7 @@
   }
 
   .card {
-    @apply rounded-lg border p-4 sm:p-5;
+    @apply rounded-lg border p-3 sm:p-5;
     background: #ffffff;
     border-color: #e5e7eb;
     box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);

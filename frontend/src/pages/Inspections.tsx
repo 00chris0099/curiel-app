@@ -108,11 +108,11 @@ export const Inspections = () => {
     if (loadedAccount !== accountId) return <InspectionsSkeleton />;
 
     return (
-        <div className="space-y-6 pb-10">
-            <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
+        <div className="space-y-3 pb-10 sm:space-y-6">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
                 <div>
                     <div className="flex flex-wrap items-center gap-3">
-                        <p className="section-eyebrow">Operación</p>
+                        <p className="section-eyebrow hidden sm:block">Operación</p>
                         {isOfflineData && (
                             <span className="badge badge-warning">
                                 <CustomIcon name="database" size="xs" tone="white" />
@@ -120,7 +120,7 @@ export const Inspections = () => {
                             </span>
                         )}
                     </div>
-                    <h1 className="mt-2 text-2xl font-bold tracking-tight text-gray-900 dark:text-white">Inspecciones</h1>
+                    <h1 className="text-2xl font-bold tracking-tight sm:mt-2 text-gray-900 dark:text-white">Inspecciones</h1>
                 </div>
 
                 {canCreateInspection(user) && (
@@ -145,8 +145,8 @@ export const Inspections = () => {
                 <button type="button" className={`btn ${statusFilter === 'finalizada' ? 'btn-primary' : 'btn-secondary'}`} aria-pressed={statusFilter === 'finalizada'}
                     onClick={() => { setStatusFilter('finalizada'); setPage(1); }}>Finalizadas</button>
             </nav>
-            <div className="card py-3">
-                        <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
+            <div className="card py-3 max-sm:border-0 max-sm:!bg-transparent max-sm:p-0 max-sm:!shadow-none">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
                             <div className="flex-1">
                                 <div className="field-with-icon">
                                     <CustomIcon name="search" size="sm" tone="mist" />
@@ -199,17 +199,20 @@ export const Inspections = () => {
                                     className="flex items-center gap-3 rounded-lg border border-gray-200 bg-white px-3 py-3 transition-colors hover:bg-gray-50 dark:border-gray-700 dark:bg-gray-900 dark:hover:bg-gray-800/80 sm:px-5 sm:py-4 sm:space-y-3 sm:block cursor-pointer"
                                     onClick={() => navigate(`/inspections/${inspection.id}${canSendExecutionToReview(inspection, user) ? '/execute' : ''}`)}
                                 >
-                                    {/* Mobile: single row */}
+                                    {/* Mobile: full name first, then date, place and status */}
                                     <div className="min-w-0 flex-1 sm:hidden">
-                                        <p className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">{inspection.projectName}</p>
-                                        <p className="mt-0.5 text-[11px] text-slate-400 dark:text-slate-500">
-                                            {new Date(inspection.scheduledDate).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' })}
-                                        </p>
+                                        <p className="break-words text-sm font-semibold leading-snug text-slate-900 dark:text-slate-100">{inspection.projectName}</p>
+                                        <div className="mt-1.5 flex items-center justify-between gap-2">
+                                            <p className="min-w-0 truncate text-xs text-slate-600 dark:text-slate-300">
+                                                {new Date(inspection.scheduledDate).toLocaleDateString('es-ES', { day: '2-digit', month: 'short' })}
+                                                {inspection.address ? ` · ${inspection.address}` : ''}
+                                            </p>
+                                            <span className={`badge shrink-0 ${inspectionStatusBadgeClasses[inspection.status]}`}>
+                                                <CustomIcon name={inspectionStatusIconMap[inspection.status]} size="xs" tone={statusToneMap[inspection.status] || 'mist'} />
+                                                {inspectionStatusLabels[inspection.status]}
+                                            </span>
+                                        </div>
                                     </div>
-                                    <span className={`badge shrink-0 sm:hidden ${inspectionStatusBadgeClasses[inspection.status]}`}>
-                                        <CustomIcon name={inspectionStatusIconMap[inspection.status]} size="xs" tone={statusToneMap[inspection.status] || 'mist'} />
-                                        {inspectionStatusLabels[inspection.status]}
-                                    </span>
 
                                     {/* Desktop: full card */}
                                     <div className="hidden sm:block">

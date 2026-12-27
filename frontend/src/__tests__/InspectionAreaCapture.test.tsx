@@ -40,8 +40,8 @@ function renderCapture() {
         <ModuleSheet isOpen title="Observaciones" icon="rooms" onClose={vi.fn()}>
             <ModuleObservaciones accountId="inspector" inspectionId="visita"
                 areas={[{ id: 'cocina', name: 'Cocina' }, { id: 'sala', name: 'Sala' }] as InspectionArea[]}
-                observations={[]} photos={[]} canEdit online={false} pendingCount={0} syncing={false}
-                onSync={vi.fn()} onSaved={vi.fn()} onDeleteObservation={vi.fn()} onDeletePhoto={vi.fn()} onSetMainPhoto={vi.fn()} />
+                observations={[]} photos={[]} canEdit online={false}
+                onSaved={vi.fn()} onDeleteObservation={vi.fn()} onDeletePhoto={vi.fn()} onSetMainPhoto={vi.fn()} />
         </ModuleSheet>,
     );
 }
@@ -72,6 +72,23 @@ it('abre la cámara nativa y conserva el área y la observación al confirmar', 
     expect(screen.getByRole('heading', { name: 'Cocina' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /Sala/ })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Nueva observación' })).toBeEnabled();
+});
+
+it('usa un solo encabezado, vuelve paso a paso y ofrece prioridades hasta Grave', () => {
+    renderCapture();
+    const heading = () => screen.getAllByRole('heading', { level: 2 }).map(item => item.textContent);
+    expect(heading()).toEqual(['Observaciones']);
+    fireEvent.click(screen.getByRole('button', { name: /Cocina/ }));
+    expect(heading()).toEqual(['Cocina']);
+    fireEvent.click(screen.getByRole('button', { name: 'Nueva observación' }));
+    expect(heading()).toEqual(['Nueva observación']);
+    expect(screen.queryByRole('banner')).toBeNull();
+    expect(screen.getAllByRole('radio').map(item => item.closest('label')?.textContent)).toEqual(['Informativa', 'Baja', 'Media', 'Grave']);
+    fireEvent.click(screen.getByRole('button', { name: 'Volver' }));
+    expect(heading()).toEqual(['Cocina']);
+    fireEvent.click(screen.getByRole('button', { name: 'Volver' }));
+    expect(heading()).toEqual(['Observaciones']);
+    expect(screen.getByRole('button', { name: 'Cerrar sección' })).toBeInTheDocument();
 });
 
 it('conserva la descripción y la foto cuando falla el guardado', async () => {

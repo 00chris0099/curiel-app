@@ -24,8 +24,8 @@ type AutoResizeTextareaProps = {
  * `textarea.input { min-height: 6rem }` (96px) ganaría por especificidad
  * sin el modificador !important de Tailwind.
  *
- * Base alta en móvil (320px) y mayor en pantallas grandes (420px);
- * crece con el texto hasta un máximo de 60% de la altura de la pantalla.
+ * Base de 180px en móvil y 240px en pantallas grandes;
+ * crece con el texto hasta un máximo del 80% de la altura de la pantalla.
  */
 export const AutoResizeTextarea = ({
     value,
@@ -33,7 +33,7 @@ export const AutoResizeTextarea = ({
     placeholder,
     disabled,
     className = '',
-    minHeightClass = '!min-h-[340px] sm:!min-h-[440px]',
+    minHeightClass = '!min-h-[180px] sm:!min-h-[240px]',
     maxHeightClass = '!max-h-[80vh]',
     id,
     name,

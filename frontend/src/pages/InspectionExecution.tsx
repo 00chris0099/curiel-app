@@ -877,8 +877,7 @@ export const InspectionExecution = () => {
                         photos={photos}
                         canEdit={canEditExecutionContent}
                         steps={steps.observations}
-                        online={isOnline} pendingCount={pendingCount} syncing={isSyncing}
-                        onSync={() => void syncNow()}
+                        online={isOnline}
                         onSaved={() => void loadExecution(false, true)}
                         onDeleteObservation={handleDeleteObservation}
                         onDeletePhoto={handleDeletePhoto}

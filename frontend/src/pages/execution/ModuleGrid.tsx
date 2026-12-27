@@ -27,8 +27,8 @@ export const ModuleGrid = memo(({ modules, children, activeModule, onActiveModul
 
     return (
         <>
-            {/* Grid of icon cards — 2 columns */}
-            <div className="grid grid-cols-2 gap-3 sm:gap-4">
+            {/* Grid of icon cards — 2 columns, 3 on wider screens */}
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 sm:gap-4">
                 {modules.map((mod) => {
                     const isActive = activeModule === mod.id;
                     return (
@@ -36,7 +36,7 @@ export const ModuleGrid = memo(({ modules, children, activeModule, onActiveModul
                             key={mod.id}
                             type="button"
                             onClick={() => handleToggle(mod.id)}
-                            className={`group relative flex flex-col items-center gap-3 rounded-2xl border p-5 transition-all active:scale-[0.97] sm:p-6 ${
+                            className={`group relative flex flex-col items-center gap-2 rounded-2xl border px-2 py-3.5 transition-all active:scale-[0.97] sm:p-6 ${
                                 isActive
                                     ? 'border-primary-500 bg-primary-50 shadow-sm dark:border-primary-400 dark:bg-primary-900/20'
                                     : 'border-gray-200 bg-white hover:border-gray-300 hover:shadow-sm dark:border-gray-700 dark:bg-gray-900 dark:hover:border-gray-600'
@@ -50,7 +50,7 @@ export const ModuleGrid = memo(({ modules, children, activeModule, onActiveModul
                             )}
 
                             {/* Icon */}
-                            <div className={`flex h-14 w-14 items-center justify-center rounded-2xl transition-colors sm:h-16 sm:w-16 ${
+                            <div className={`flex h-12 w-12 items-center justify-center rounded-2xl transition-colors sm:h-16 sm:w-16 ${
                                 isActive
                                     ? 'bg-primary-100 dark:bg-primary-900/30'
                                     : 'bg-gray-100 group-hover:bg-gray-200 dark:bg-gray-800 dark:group-hover:bg-gray-700'

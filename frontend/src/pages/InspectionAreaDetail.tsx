@@ -49,12 +49,12 @@ import { getAreaCategoryIcon, observationSeverityIconMap } from '../utils/iconSy
 import { canManageExecutionContent } from '../utils/inspectionPermissions';
 
 const areaStatusOptions: ExecutionAreaStatus[] = ['pendiente', 'en_revision', 'observado', 'aprobado'];
-const observationSeverityOptions: ObservationSeverity[] = ['leve', 'media', 'alta', 'critica'];
-const observationPriority: Record<ObservationSeverity, { label: string; hint: string; dot: string }> = {
-    leve: { label: 'Baja', hint: 'Normal', dot: 'bg-emerald-500' },
-    media: { label: 'Media', hint: 'Prioritaria', dot: 'bg-amber-500' },
-    alta: { label: 'Grave', hint: 'Urgente', dot: 'bg-rose-500' },
-    critica: { label: 'Crítica', hint: 'Inmediata', dot: 'bg-red-800' },
+const observationSeverityOptions: ObservationSeverity[] = ['leve', 'media', 'alta'];
+const observationPriority: Record<ObservationSeverity, { label: string; dot: string }> = {
+    leve: { label: 'Baja', dot: 'bg-emerald-500' },
+    media: { label: 'Media', dot: 'bg-amber-500' },
+    alta: { label: 'Grave', dot: 'bg-rose-500' },
+    critica: { label: 'Grave', dot: 'bg-rose-500' },
 };
 const areaPhotoTypeOptions: ExecutionPhotoType[] = ['area', 'observacion'];
 
@@ -693,7 +693,7 @@ export const InspectionAreaDetail = () => {
                 </div>
 
                 {observationDraft.value && (
-                    <form onSubmit={handleObservationSubmit} className="mb-4 p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
+                    <form onSubmit={handleObservationSubmit} className="mb-4 p-3 sm:p-4 bg-gray-50 dark:bg-gray-800 rounded-lg">
                         <h3 className="font-semibold mb-3">{editingObservationId ? 'Editar' : 'Nueva'} observación</h3>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div>
@@ -708,17 +708,17 @@ export const InspectionAreaDetail = () => {
                             </div>
                             <fieldset className="min-w-0 md:col-span-2">
                                 <legend className="mb-2 text-sm font-medium">Prioridad en el informe</legend>
-                                <div className="grid grid-cols-2 gap-2 min-[420px]:grid-cols-4">
+                                <div className="grid grid-cols-3 gap-2">
                                     {observationSeverityOptions.map(value => {
-                                        const { label, hint, dot } = observationPriority[value];
+                                        const { label, dot } = observationPriority[value];
                                         return (
                                             <label key={value} className="block cursor-pointer">
                                                 <input className="peer sr-only" type="radio" name="observation-priority"
-                                                    value={value} checked={observationForm.severity === value}
+                                                    value={value} checked={observationForm.severity === value || value === 'alta' && observationForm.severity === 'critica'}
                                                     onChange={() => setObservationForm(prev => ({ ...prev, severity: value }))} />
-                                                <span className="flex min-h-12 items-start gap-2 rounded-lg border border-gray-200 bg-white px-2 py-2 text-sm peer-checked:border-primary-600 peer-checked:bg-blue-50 peer-focus-visible:ring-2 peer-focus-visible:ring-primary-600 dark:border-gray-700 dark:bg-gray-900 dark:peer-checked:bg-gray-800">
-                                                    <span aria-hidden="true" className={`mt-1.5 size-2 shrink-0 rounded-full ${dot}`} />
-                                                    <span><strong className="block leading-tight">{label}</strong><span className="block text-xs leading-tight text-gray-500 dark:text-gray-400">{hint}</span></span>
+                                                <span className="flex min-h-11 items-center justify-center gap-2 rounded-lg border border-gray-200 bg-white px-2 text-sm peer-checked:border-primary-600 peer-checked:bg-blue-50 peer-focus-visible:ring-2 peer-focus-visible:ring-primary-600 dark:border-gray-700 dark:bg-gray-900 dark:peer-checked:bg-gray-800">
+                                                    <span aria-hidden="true" className={`size-2 shrink-0 rounded-full ${dot}`} />
+                                                    <strong className="leading-tight">{label}</strong>
                                                 </span>
                                             </label>
                                         );

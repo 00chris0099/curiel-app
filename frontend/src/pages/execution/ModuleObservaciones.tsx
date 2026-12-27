@@ -10,6 +10,7 @@ import { isWallArea } from '../../utils/wallMeasurements';
 import { createLocalId, getPendingQueueItems, getServerIdForLocalId } from '../../utils/offlineDb';
 import { downloadPhotoCopy } from '../../utils/unsavedPhotos';
 import inspectionService from '../../services/inspection.service';
+import { useSheetHeader } from './sheetHeader';
 import { ObservationCaptureEditor } from './ObservationCaptureEditor';
 
 type Props = {
@@ -21,21 +22,20 @@ type Props = {
     photos: InspectionPhoto[];
     canEdit: boolean;
     online: boolean;
-    pendingCount: number;
-    syncing: boolean;
-    onSync: () => void;
     onSaved: () => void;
     onDeleteObservation: (observationId: string) => void;
     onDeletePhoto: (photoId: string) => void;
     onSetMainPhoto: (photoId: string, isMain: boolean) => void;
 };
 
-const priorityLabels = { leve: 'Baja', media: 'Media', alta: 'Grave', critica: 'Crítica' };
+const priorityLabels = { leve: 'Baja', media: 'Media', alta: 'Grave', critica: 'Grave' };
+const plain = (text: string) => text.replace(/\s+/g, ' ').trim();
+const repeatsTitle = ({ title, description }: InspectionObservation) => plain(description).startsWith(plain(title));
 const emptySelection = (areaId: string): ObservationCaptureDraft => ({ areaId, description: '', file: null });
 
 export const ModuleObservaciones = memo(({
-    accountId, inspectionId, areas, observations, photos, canEdit, online, pendingCount, syncing, steps,
-    onSync, onSaved, onDeleteObservation, onDeletePhoto, onSetMainPhoto,
+    accountId, inspectionId, areas, observations, photos, canEdit, online, steps,
+    onSaved, onDeleteObservation, onDeletePhoto, onSetMainPhoto,
 }: Props) => {
     const draft = useFieldDraft<ObservationCaptureDraft>(accountId, inspectionId, 'inspection', 'area-capture');
     const current = draft.value;
@@ -105,6 +105,17 @@ export const ModuleObservaciones = memo(({
         }
     };
 
+    const leaveArea = () => {
+        if (steps) { steps.closeArea(); return; }
+        if (editing && !window.confirm('¿Volver a las áreas y descartar este borrador?')) return;
+        setFeedback('');
+        void draft.setValue(null);
+    };
+
+    const editorOpen = Boolean(area && showEditor && current && canEdit && (current.areaId === areaId || current.areaId === savedAreaId));
+    const editorTitle = current?.informativePhoto ? 'Editar foto informativa' : current?.observation ? 'Editar observación' : 'Nueva observación';
+    useSheetHeader(area && (editorOpen ? editorTitle : area.name), editorOpen ? area?.name : 'Observaciones', editorOpen ? closeEditor : leaveArea);
+
     const draftError = draft.status === 'error' && (
         <div role="alert" className="space-y-2 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900 dark:bg-amber-950 dark:text-amber-100">
             <p>No se pudo guardar el borrador en este equipo.</p>
@@ -148,28 +159,31 @@ export const ModuleObservaciones = memo(({
                     onClick={() => { setFeedback(''); if (steps) steps.select(item.id); else void draft.setValue(emptySelection(item.id)); }}
                     className="flex min-h-14 w-full items-center gap-3 rounded-xl border border-slate-200 p-3 text-left hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800">
                     <CustomIcon name="rooms" size="xs" tone="blue" />
-                    <span className="flex-1 truncate font-semibold">{item.name}</span>
+                    <span className="min-w-0 flex-1 break-words font-semibold">{item.name}</span>
                     <CustomIcon name="arrow-right" size="xs" tone="mist" />
                 </button>
             ))}
         </div>
     );
 
-    if (showEditor && current && canEdit && (current.areaId === areaId || current.areaId === savedAreaId)) {
+    if (editorOpen && current) {
         const savedPhotos = current.observation ? areaPhotos.filter(photo => photo.observationId === current.observation?.id)
             : areaPhotos.filter(photo => photo.id === current.informativePhoto?.id);
         return <div className="space-y-2">
             {draftError}
-            <ObservationCaptureEditor accountId={accountId} inspectionId={inspectionId} areaName={area.name} draft={current} saving={saving} draftStatus={draft.status}
+            <ObservationCaptureEditor accountId={accountId} inspectionId={inspectionId} draft={current} saving={saving} draftStatus={draft.status}
                 storedPreview={(savedPhotos.find(photo => photo.isMain) ?? savedPhotos[0])?.url}
-                online={online} pendingCount={pendingCount} syncing={syncing} onSync={onSync}
-                onClose={closeEditor} onSave={save} onChange={transform => submitting.current ? Promise.resolve(false)
+                onSave={save} onChange={transform => submitting.current ? Promise.resolve(false)
                     : draft.setValue(previous => previous ? transform({
                         ...previous, mutationId: previous.mutationId ?? createLocalId('local-observation'),
                         editRevision: createLocalId('capture-edit'),
                     }) : null)} />
         </div>;
     }
+
+    // A single photo uses the whole width instead of leaving half of the row empty.
+    const photoList = (items: InspectionPhoto[]) => items.length > 0 &&
+        <ul className={`grid gap-2 ${items.length === 1 ? 'grid-cols-1 sm:max-w-md' : 'grid-cols-2 sm:grid-cols-3'}`}>{items.map(photoTile)}</ul>;
 
     const downloadOriginal = async (photo: InspectionPhoto) => {
         if (!inspectionId) return;
@@ -213,31 +227,22 @@ export const ModuleObservaciones = memo(({
     );
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-3">
             {draftError}
             {savedDraft}
-            <button type="button" className="inline-flex min-h-10 items-center gap-2 text-sm font-semibold text-blue-700 dark:text-blue-300"
-                onClick={() => {
-                    if (steps) { steps.closeArea(); return; }
-                    if (editing && !window.confirm('¿Volver a las áreas y descartar este borrador?')) return;
-                    setFeedback('');
-                    void draft.setValue(null);
-                }}><CustomIcon name="arrow-left" size="xs" tone="blue" /> Volver a áreas</button>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-lg font-bold">{area.name}</h3>
-                {canEdit && <button type="button" className="btn btn-primary min-h-11" onClick={() => openEditor()}>Nueva observación</button>}
-            </div>
+            {canEdit && <button type="button" className="btn btn-primary min-h-11 w-full sm:w-auto" onClick={() => openEditor()}>Nueva observación</button>}
             {feedback && <p role="status" className="text-sm text-emerald-700 dark:text-emerald-300">{feedback}</p>}
             {areaObservations.map(observation => (
                 <article key={observation.id} className="relative space-y-2 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
                     {canEdit && <button type="button" aria-label={`Editar: ${observation.title}`} onClick={() => openEditor(observation)}
                         className="absolute inset-0 z-[1] rounded-xl hover:bg-blue-500/5 focus-visible:ring-2 focus-visible:ring-blue-600" />}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                        <h4 className="font-semibold">{observation.title}</h4>
-                        <span className="rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold dark:bg-slate-800">{priorityLabels[observation.severity]}</span>
+                    <div className="flex items-start justify-between gap-2">
+                        {/* The title is cut from the description: show the text once. */}
+                        <h4 className="min-w-0 flex-1 whitespace-pre-wrap break-words font-semibold">{repeatsTitle(observation) ? observation.description : observation.title}</h4>
+                        <span className="shrink-0 rounded-full bg-slate-100 px-2 py-1 text-xs font-semibold dark:bg-slate-800">{priorityLabels[observation.severity]}</span>
                     </div>
-                    {observation.description !== observation.title && <p className="whitespace-pre-wrap text-sm">{observation.description}</p>}
-                    <ul className="grid grid-cols-2 gap-2">{areaPhotos.filter(photo => photo.observationId === observation.id).map(photoTile)}</ul>
+                    {!repeatsTitle(observation) && <p className="whitespace-pre-wrap text-sm">{observation.description}</p>}
+                    {photoList(areaPhotos.filter(photo => photo.observationId === observation.id))}
                     {canEdit && <div className="flex flex-wrap gap-2">
                         <button type="button" className="relative z-10 min-h-11 px-2 text-sm font-medium text-rose-700 dark:text-rose-300"
                             onClick={() => onDeleteObservation(observation.id)}>Eliminar observación</button>
@@ -247,7 +252,7 @@ export const ModuleObservaciones = memo(({
             {areaPhotos.some(photo => !photo.observationId) && (
                 <section aria-label="Fotos informativas" className="space-y-2">
                     <h4 className="text-sm font-semibold">Fotos informativas</h4>
-                    <ul className="grid grid-cols-2 gap-2">{areaPhotos.filter(photo => !photo.observationId).map(photoTile)}</ul>
+                    {photoList(areaPhotos.filter(photo => !photo.observationId))}
                 </section>
             )}
             {!areaPhotos.length && !areaObservations.length && <p className="text-sm text-slate-500">Todavía no hay evidencias en esta área.</p>}

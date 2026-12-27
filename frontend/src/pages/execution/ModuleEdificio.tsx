@@ -74,13 +74,13 @@ export const ModuleEdificio = memo(({
     };
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-3">
             {mainPhoto ? (
                 <div className="relative overflow-hidden rounded-2xl border border-gray-200 dark:border-gray-700">
                     <img
                         src={mainPhoto.url || undefined}
                         alt="Foto del edificio"
-                        className="h-48 w-full object-cover sm:h-64"
+                        className="max-h-[55vh] w-full bg-gray-100 object-contain dark:bg-gray-800"
                     />
                     <div className="flex items-center justify-between p-3">
                         <div>
@@ -96,7 +96,7 @@ export const ModuleEdificio = memo(({
                                 type="button"
                                 onClick={() => handleDelete(mainPhoto.id)}
                                 disabled={deletingId === mainPhoto.id}
-                                className="flex h-8 w-8 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20"
+                                className="flex size-11 items-center justify-center rounded-lg text-red-500 transition-colors hover:bg-red-50 dark:hover:bg-red-900/20"
                                 aria-label="Eliminar foto del edificio"
                             >
                                 <CustomIcon name="trash" size="xs" tone="rose" />
@@ -152,19 +152,19 @@ export const ModuleEdificio = memo(({
                     <input {...picker.galleryInput} className="hidden" />
 
                     {/* Action buttons */}
-                    <div className="flex flex-col gap-2 sm:flex-row">
+                    <div className="flex gap-2">
                         <button
                             type="button"
                             onClick={picker.openGallery}
                             disabled={picker.disabled}
-                            className="btn btn-secondary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
+                            className="btn btn-secondary flex-1 inline-flex items-center justify-center gap-2 px-2 py-2.5 text-sm font-semibold leading-tight"
                         >
                             <CustomIcon name={isUploading ? 'sync' : 'image'} size="xs" tone="mist" spin={isUploading} />
                             Subir foto
                         </button>
 
                         <PhoneCameraControl picker={picker}
-                            className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 py-2.5 text-xs font-semibold"
+                            className="btn btn-primary flex-1 inline-flex items-center justify-center gap-2 px-2 py-2.5 text-sm font-semibold leading-tight"
                         >
                             <CustomIcon name={isUploading ? 'sync' : 'camera'} size="xs" tone="white" spin={isUploading} />
                             Cámara del teléfono
