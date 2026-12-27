@@ -5,6 +5,7 @@ import type {
     ObservationResolutionStatus,
     ObservationSeverity,
     ObservationType,
+    UpdateInspectionAreaDto,
 } from '../../types';
 
 export type AreaFormState = {
@@ -15,6 +16,14 @@ export type AreaFormState = {
     ceilingHeightM: string;
     status: ExecutionAreaStatus;
     notes: string;
+};
+
+export type AreaMeasurementEdit = {
+    base: NonNullable<UpdateInspectionAreaDto['expected']>;
+    initialM2: string;
+    name: string;
+    category: string;
+    m2: string;
 };
 
 export type ObservationFormState = {

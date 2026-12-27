@@ -559,8 +559,9 @@ export async function getInspectionDraftIssues(accountId: string, inspectionId: 
       informativePhoto?: { id: string; caption?: string | null; isMain?: boolean }; isMain?: boolean;
       values?: { title?: string; description?: string; recommendation?: string; metricValue?: string };
       form?: { name?: string };
+      rows?: Record<string, unknown>;
     }
-    if (field === 'area' || field === 'edit-area' || (field === 'new-area' && draft.form?.name?.trim())) add('medidas o datos de ambientes')
+    if (field === 'area' || (field === 'edit-area' && (!draft.rows || Object.keys(draft.rows).length > 0)) || (field === 'new-area' && draft.form?.name?.trim())) add('medidas o datos de ambientes')
     if (field === 'observation' && (draft.targetId || draft.values?.title?.trim() || draft.values?.description?.trim()
       || draft.values?.recommendation?.trim() || draft.values?.metricValue?.trim())) add('observaciones')
     if (field === 'area-capture' && captureDraftHasChanges(draft)) {
@@ -603,6 +604,11 @@ export const addSyncQueueItem = async (accountId: string, item: NewSyncItem) => 
   }
   const [saved] = await enqueueInspectionChanges(accountId, item.inspectionId, [item])
   return saved
+}
+
+// One commit for every edited room: walls are never recalculated from half a set.
+export function addAreaMeasurementChanges(accountId: string, inspectionId: string, items: Extract<NewSyncItem, { entityType: 'area' }>[]) {
+  return enqueueInspectionChanges(accountId, inspectionId, items)
 }
 
 type CaptureDraftTransition = { areaId: string; mutationId?: string; editRevision?: string; nextAreaId: string }

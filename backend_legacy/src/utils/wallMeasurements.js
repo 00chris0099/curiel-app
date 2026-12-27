@@ -24,9 +24,19 @@ function calculateWallMeasurement(total, areas) {
         else measured += metricCents(value);
     }
     const difference = totalCents > 0 ? (totalCents - measured) / 100 : null;
-    const state = difference === null ? 'missing-total' : difference < 0 ? 'excess'
+    const state = difference === null ? 'missing-total' : difference <= 0 ? 'excess'
         : !included.length || missing > 0 ? 'provisional' : 'ready';
     return { state, difference, measured: measured / 100, missing, total: totalCents > 0 ? totalCents / 100 : null };
+}
+
+const WALL_LIMIT_PERCENT = 12;
+const wallPercentage = ({ state, difference, total }) => state === 'ready' ? difference / total * 100 : null;
+
+// Report wording. Keep aligned with frontend/src/utils/wallMeasurements.ts.
+function automaticMetricNote(measurement) {
+    const percent = wallPercentage(measurement);
+    return percent === null ? '' : 'Se midieron los ambientes del departamento y sus áreas se detallan en el cuadro. '
+        + `Los muros y vanos representan el ${percent.toFixed(2)}% del área total, por lo que el área se encuentra ${percent > WALL_LIMIT_PERCENT ? 'no conforme' : 'conforme'}.`;
 }
 
 function declaredSquareMeters(notes) {
@@ -40,4 +50,5 @@ function declaredSquareMeters(notes) {
     }
 }
 
-module.exports = { isWallArea, countsTowardArea, metricCents, calculateWallMeasurement, declaredSquareMeters };
+module.exports = { isWallArea, countsTowardArea, metricCents, calculateWallMeasurement, declaredSquareMeters,
+    WALL_LIMIT_PERCENT, wallPercentage, automaticMetricNote };

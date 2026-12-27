@@ -163,3 +163,9 @@ npx --prefix backend_legacy jest path/to/file.test.js -t "name of test" --runInB
 - For backend work, expect to touch route, controller, service, validator, and sometimes model layers.
 - If you add tests, add them where a runner already exists unless you are also wiring the missing tooling.
 - If you change commands or folder names, update stale docs that still mention `backend/` so they reflect `backend_legacy/`.
+
+## Finishing work
+- Whenever you finish a task, commit it and push the current branch to the connected repository (`origin`).
+- Run the relevant tests and the frontend build before pushing, and report anything that could not be verified.
+- Never force-push, and never commit secrets or `.env` files.
+- Push to the branch you are working on. Do not push to or merge into `main` unless the user asks for it.

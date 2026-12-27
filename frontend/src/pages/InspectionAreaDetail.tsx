@@ -258,6 +258,11 @@ export const InspectionAreaDetail = () => {
             toast.error('El nombre Muros y vanos está reservado para el cálculo automático.');
             return;
         }
+        if (!wall && measurement.state === 'excess' && (draft.values.lengthM !== (draft.base.lengthM?.toString() ?? '')
+            || draft.values.widthM !== (draft.base.widthM?.toString() ?? '') || draft.values.category !== draft.base.category)) {
+            toast.error(wallMeasurementMessage(measurement));
+            return;
+        }
         const data = fieldsChanged(draft.base, {
             ...(wall ? {} : {
                 name: draft.values.name.trim().toUpperCase(),

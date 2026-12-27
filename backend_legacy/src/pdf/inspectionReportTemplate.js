@@ -141,7 +141,7 @@ const buildAreaPhotos = (photos, image) => {
 };
 
 const buildReportModel = ({ inspection, metadata, areas, observations, photos, summary, recommendations, logoUrl, layoutVersion,
-    conclusionHighlights, conclusionPolicy }) => {
+    conclusionHighlights, conclusionPolicy, metricPolicy }) => {
     const buildingPhoto = photos.find((p) => p.type === 'edificio') || null;
     const planPhoto = photos.find((p) => p.type === 'plano') || null;
     const currentLayout = layoutVersion === DEPAINSPECT_LAYOUT_ID;
@@ -168,7 +168,8 @@ const buildReportModel = ({ inspection, metadata, areas, observations, photos, s
     const calculatedPercent = measured != null && measured !== '' && Number.isFinite(Number(measured)) && totalArea > 0
         ? (Number(measured) * 100 / totalArea).toFixed(1) : null;
     const wallWindowPercent = calculatedPercent ?? metadata.wallWindowPercent ?? metadata.pctMurosVanos ?? null;
-    const complianceText = wallWindowPercent !== null
+    // The note already states the percentage; archived reports keep both lines.
+    const complianceText = metricPolicy === 'automatic-v1' && summary?.metricNotes?.trim() ? '' : wallWindowPercent !== null
         ? `Porcentaje de muros y vanos registrado: ${wallWindowPercent}%.`
         : 'No se registró el porcentaje de muros y vanos.';
 
@@ -184,13 +185,18 @@ const buildReportModel = ({ inspection, metadata, areas, observations, photos, s
         .filter(Boolean);
     manualRecs.forEach((item) => allRecommendations.push(item));
 
+    // The table must add up to the declared total, with walls as its last row.
+    const metricRows = metricPolicy === 'automatic-v1' ? [
+        ...areas.filter(area => !area.outsideDeclared && !isWallArea(area.name)), ...(muros ? [muros] : []),
+    ] : areas;
+
     const isDepaInspect = isDepaInspectLayout(layoutVersion);
     const evidence = detailed ? buildInspectionEvidence(sections, formatMetric) : null;
     return {
         buildingPhoto, planPhoto, sections, totalArea, inspectorName, inspectorRole, capValue,
         district, province, address, buildingName, apartmentNumber, serviceType, complianceText,
         allRecommendations: [...new Set(allRecommendations)],
-        metricLayout: currentLayout ? buildMetricLayout(areas, summary?.metricNotes, planPhoto?.caption) : null,
+        metricLayout: currentLayout ? buildMetricLayout(metricRows, summary?.metricNotes, planPhoto?.caption) : null,
         evidence,
         conclusions: evidence ? buildInspectionConclusions(sections, summary, evidence, conclusionHighlights, conclusionPolicy === 'observed-v1') : null,
         brandName: isDepaInspect ? DEPAINSPECT_NAME : 'CURIEL',

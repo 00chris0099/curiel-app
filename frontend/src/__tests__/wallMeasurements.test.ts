@@ -44,9 +44,11 @@ it('recalcula sin conexión tras editar, recargar la cola y cambiar el área dec
     await addSyncQueueItem(account, { inspectionId: 'visita', entityType: 'area', action: 'update', targetId: 'sala',
         data: { lengthM: 52 } });
     expect((await front()).areas[1]).toMatchObject({ calculatedAreaM2: null, lengthM: null, notes: 'Nota conservada' });
-    await cacheDeclaredAreaUpdate(account, { ...visit.inspection, notes: notes(52), updatedAt: '2026-12-02T10:00:00Z' });
-    expect((await front()).areas[1]).toMatchObject({ calculatedAreaM2: 0, measurementMode: 'automatico' });
-    expect((await front()).stats.totalAreaM2).toBe(52);
+    await cacheDeclaredAreaUpdate(account, { ...visit.inspection, notes: notes(52), updatedAt: '2026-12-01T11:00:00Z' });
+    expect((await front()).areas[1]).toMatchObject({ calculatedAreaM2: null });
+    await cacheDeclaredAreaUpdate(account, { ...visit.inspection, notes: notes(55), updatedAt: '2026-12-02T10:00:00Z' });
+    expect((await front()).areas[1]).toMatchObject({ calculatedAreaM2: 3, measurementMode: 'automatico' });
+    expect((await front()).stats.totalAreaM2).toBe(55);
     await addSyncQueueItem(account, { inspectionId: 'visita', entityType: 'area', action: 'delete', targetId: 'sala' });
     expect((await front()).areas[0]).toMatchObject({ calculatedAreaM2: null });
 });

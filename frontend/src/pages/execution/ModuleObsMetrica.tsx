@@ -1,9 +1,9 @@
-import { memo, useMemo } from 'react';
+import { memo } from 'react';
 import { CustomIcon } from '../../components/CustomIcon';
 import { AutoResizeTextarea } from '../../components/AutoResizeTextarea';
 import { ReportTextFeedback } from '../../components/ReportTextFeedback';
 import type { InspectionArea } from '../../types';
-import { calculateWallMeasurement, isWallArea, wallMeasurementMessage } from '../../utils/wallMeasurements';
+import { calculateWallMeasurement, isWallArea, wallLimitPercent, wallMeasurementMessage, wallPercentage } from '../../utils/wallMeasurements';
 import { reportTextState } from '../../utils/reportTextLimits';
 
 type ModuleObsMetricaProps = {
@@ -11,6 +11,7 @@ type ModuleObsMetricaProps = {
     totalSquareMeters?: number | string | null;
     historical?: boolean;
     registeredTotal?: number | null;
+    automaticNote: string;
     metricNotes: string;
     savedMetricNotes?: string | null;
     hasUnsavedChanges: boolean;
@@ -24,6 +25,7 @@ export const ModuleObsMetrica = memo(({
     totalSquareMeters,
     historical,
     registeredTotal,
+    automaticNote,
     metricNotes,
     savedMetricNotes,
     hasUnsavedChanges,
@@ -38,32 +40,28 @@ export const ModuleObsMetrica = memo(({
     const historicalTotal = registeredTotal ?? areas.reduce((sum, area) => sum + Number(area.calculatedAreaM2 ?? 0), 0);
     const murosYVanosPercentage = historical
         ? storedWall != null && historicalTotal > 0 ? storedWall / historicalTotal * 100 : null
-        : measurement.state === 'ready' ? measurement.difference! / measurement.total! * 100 : null;
+        : wallPercentage(measurement);
+    const exceeded = murosYVanosPercentage !== null && murosYVanosPercentage > wallLimitPercent;
 
-    const formalText = useMemo(() => {
-        if (murosYVanosPercentage === null) {
-            return '';
-        }
-        const pct = murosYVanosPercentage.toFixed(1);
-        if (murosYVanosPercentage <= 12) {
-            return `Cumple el área total del departamento con ${pct}% de muros y vanos, es aceptable.`;
-        } else {
-            return `El área total del departamento presenta ${pct}% de muros y vanos, supera el límite aceptable del 12%. Se recomienda revisar la distribución espacial.`;
-        }
-    }, [murosYVanosPercentage]);
+    // An empty note means "automatic": the text follows the measurements until someone edits it.
+    const automatic = Boolean(automaticNote) && !hasUnsavedChanges && !metricNotes.trim();
+    const shown = automatic ? automaticNote : metricNotes;
+    const stated = shown.match(/representan el (\d+(?:[.,]\d+)?)\s*%/)?.[1].replace(',', '.');
+    const outdated = !historical && murosYVanosPercentage !== null && stated !== undefined
+        && Number(stated).toFixed(2) !== murosYVanosPercentage.toFixed(2);
 
     return (
         <div className="space-y-3">
             {!historical && measurement.state !== 'ready' && <p role="status" className="text-sm">{wallMeasurementMessage(measurement)}</p>}
             {murosYVanosPercentage !== null && (
                 <div className={`flex items-center gap-2 rounded-xl px-3 py-2 text-sm ${
-                    murosYVanosPercentage > 12
+                    exceeded
                         ? 'bg-red-50 text-red-700 dark:bg-red-900/20 dark:text-red-400'
                         : 'bg-green-50 text-green-700 dark:bg-green-900/20 dark:text-green-400'
                 }`}>
-                    <CustomIcon name="ruler" size="xs" tone={murosYVanosPercentage > 12 ? 'rose' : 'sage'} />
-                    <span className="font-medium">Muros y vanos: {murosYVanosPercentage.toFixed(1)}% del total</span>
-                    <span className="text-xs opacity-75">({murosYVanosPercentage > 12 ? 'Fuera de rango' : 'Dentro de parámetros'})</span>
+                    <CustomIcon name="ruler" size="xs" tone={exceeded ? 'rose' : 'sage'} />
+                    <span className="font-medium">Muros y vanos: {murosYVanosPercentage.toFixed(2)}% del total</span>
+                    <span className="text-xs">({exceeded ? `Supera el ${wallLimitPercent}%` : `Dentro del ${wallLimitPercent}%`})</span>
                 </div>
             )}
             <div className="flex items-center justify-between">
@@ -74,18 +72,24 @@ export const ModuleObsMetrica = memo(({
             <AutoResizeTextarea
                 id="inspection-metric-notes"
                 reportTextKind="metricNotes"
-                value={metricNotes}
+                value={shown}
                 onChange={onChange}
-                placeholder={formalText || 'Escribe las observaciones métricas aquí...'}
+                placeholder="Escribe las observaciones métricas aquí..."
                 disabled={!canEdit}
                 aria-describedby="inspection-metric-notes-count"
                 aria-invalid={metricNotesInvalid}
             />
-            <ReportTextFeedback id="inspection-metric-notes-count" kind="metricNotes" value={metricNotes} saved={savedMetricNotes} />
+            <ReportTextFeedback id="inspection-metric-notes-count" kind="metricNotes" value={shown} saved={savedMetricNotes} />
+            {automatic && <p className="text-xs text-gray-600 dark:text-gray-300">Texto automático: cambia solo cuando cambian las medidas. Puedes editarlo.</p>}
+            {outdated && <p role="alert" className="text-sm text-amber-800 dark:text-amber-200">Las medidas cambiaron: ahora es {murosYVanosPercentage.toFixed(2)}%. Corrige el texto o vuelve al automático.</p>}
             {canEdit && (
+                <div className="flex flex-wrap gap-2">
                 <button type="button" className="btn btn-secondary" disabled={!hasUnsavedChanges || metricNotesInvalid} onClick={onSaveMetric}>
                     Guardar nota
                 </button>
+                {automaticNote && !automatic && metricNotes !== automaticNote &&
+                    <button type="button" className="btn btn-secondary" onClick={() => onChange(automaticNote)}>Usar texto automático</button>}
+                </div>
             )}
         </div>
     );

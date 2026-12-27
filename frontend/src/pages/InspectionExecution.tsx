@@ -12,7 +12,7 @@ import { useOfflineSync } from '../hooks/useOfflineSync';
 import { useInspectionSteps } from '../hooks/useInspectionSteps';
 import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
 import { fieldsChanged, photoFields } from '../utils/offlineEdits';
-import { calculateWallMeasurement, isWallArea, wallMeasurementMessage } from '../utils/wallMeasurements';
+import { automaticMetricNote, calculateWallMeasurement, isWallArea, wallMeasurementMessage } from '../utils/wallMeasurements';
 import { syncTransportAvailable } from '../services/connectivity';
 import inspectionService from '../services/inspection.service';
 import { loadFieldExecution } from '../services/fieldExecution.service';
@@ -25,7 +25,6 @@ import type {
     CreateInspectionAreaDto,
     InspectionArea,
     InspectionExecutionData,
-    UpdateInspectionAreaDto,
     UpdateInspectionExecutionSummaryDto,
 } from '../types';
 import {
@@ -37,7 +36,7 @@ import {
 import { parseDepartmentInspectionNotes } from '../utils/inspectionMetadata';
 import { reportTextFields, reportTextState, summaryTextFields } from '../utils/reportTextLimits';
 import {
-    addSyncQueueItem,
+    addAreaMeasurementChanges, addSyncQueueItem,
     createLocalId,
     getExecutionDraft,
     getExecutionWorkspace,
@@ -57,6 +56,7 @@ import {
 } from './execution/executionConstants';
 import {
     type AreaFormState,
+    type AreaMeasurementEdit,
     type SummaryFormState,
     emptySummaryForm,
 } from './execution/executionTypes';
@@ -356,19 +356,25 @@ export const InspectionExecution = () => {
         });
     };
 
-    const handleUpdateArea = async (areaId: string, form: AreaFormState, base: NonNullable<UpdateInspectionAreaDto['expected']>, initialM2: string) => {
+    const handleUpdateAreas = async (edits: Record<string, AreaMeasurementEdit>) => {
         if (!id) return false;
-        return withBusyAction(`update-area-${areaId}`, async () => {
-            const walls = isWallArea(base.name ?? '');
-            if (!walls && isWallArea(form.name)) throw new Error('El nombre Muros y vanos está reservado para el área automática.');
-            const data = fieldsChanged(base, {
-                ...(walls ? {} : { name: form.name.trim().toUpperCase() }),
-                category: form.category.trim() || 'interior',
-                ...(!walls && form.lengthM !== initialM2
-                    ? { lengthM: form.lengthM ? Number(form.lengthM) : null, widthM: form.lengthM ? 1 : null } : {}),
-                status: form.status, notes: form.notes.trim() || null,
-            });
-            if (data) await queueMutation({ inspectionId: id, entityType: 'area', action: 'update', targetId: areaId, data });
+        return withBusyAction('update-areas', async () => {
+            const items: Parameters<typeof addAreaMeasurementChanges>[2] = [];
+            for (const [areaId, { base, initialM2, name, category, m2 }] of Object.entries(edits)) {
+                const measured = m2 === '' ? null : Number(m2);
+                const data = fieldsChanged(base, {
+                    name: name.trim().toUpperCase(),
+                    category,
+                    // An untouched size keeps its recorded length and width.
+                    ...(measured !== (initialM2 === '' ? null : Number(initialM2)) ? { lengthM: measured, widthM: measured === null ? null : 1 } : {}),
+                });
+                if (data) items.push({ inspectionId: id, entityType: 'area', action: 'update', targetId: areaId, data });
+            }
+            if (!items.length) return;
+            await addAreaMeasurementChanges(accountId, id, items);
+            await loadExecution(false, true);
+            await refreshPendingCount();
+            toast.success('Medidas guardadas. Muros y vanos se recalculó.');
         });
     };
 
@@ -407,6 +413,10 @@ export const InspectionExecution = () => {
         });
     };
 
+    const automaticMetric = historicalAreas ? '' : automaticMetricNote(calculateWallMeasurement(totalSquareMeters, areas));
+    // Leaving the automatic wording in place keeps it linked to the measurements.
+    const metricToSave = (text: string) => text.trim() === automaticMetric ? null : text.trim() || null;
+
     const handleSaveMetric = async () => {
         if (!id || metricDraft === null || tooLong.includes('metricNotes')) return;
         await withBusyAction('save-metric', async () => {
@@ -414,7 +424,7 @@ export const InspectionExecution = () => {
                 inspectionId: id,
                 entityType: 'summary',
                 action: 'upsert',
-                data: { metricNotes: metricDraft.trim() || null, expected: { metricNotes: draftExpected?.metricNotes === undefined ? (summary?.metricNotes ?? null) : draftExpected.metricNotes } },
+                data: { metricNotes: metricToSave(metricDraft), expected: { metricNotes: draftExpected?.metricNotes === undefined ? (summary?.metricNotes ?? null) : draftExpected.metricNotes } },
             });
             setMetricDraft((current) => current === metricDraft ? null : current);
         });
@@ -595,7 +605,7 @@ export const InspectionExecution = () => {
                             generalConclusion: summaryForm.generalConclusion.trim() || null,
                             finalRecommendations: summaryForm.finalRecommendations.trim() || null,
                         } : {}),
-                        ...(metricDraft !== null ? { metricNotes: metricDraft.trim() || null } : {}),
+                        ...(metricDraft !== null ? { metricNotes: metricToSave(metricDraft) } : {}),
                     },
                 });
                 toast.success('Cierre guardado. El PDF y la propuesta de conclusión se preparan al sincronizar.');
@@ -839,7 +849,7 @@ export const InspectionExecution = () => {
                         getEntitySyncState={getEntitySyncState}
                         onCreateDefaultAreas={handleCreateDefaultAreas}
                         onCreateArea={handleCreateArea}
-                        onUpdateArea={handleUpdateArea}
+                        onUpdateAreas={handleUpdateAreas}
                         onDeleteArea={handleDeleteArea}
                     />
                     <ModuleObsMetrica
@@ -847,6 +857,7 @@ export const InspectionExecution = () => {
                         totalSquareMeters={totalSquareMeters}
                         historical={historicalAreas}
                         registeredTotal={summary?.totalAreaM2}
+                        automaticNote={automaticMetric}
                         metricNotes={metricDraft ?? summary?.metricNotes ?? ''}
                         savedMetricNotes={savedReportTexts.metricNotes}
                         hasUnsavedChanges={metricDraft !== null}

@@ -649,7 +649,7 @@ describe('Inspection Execution Endpoints', () => {
             await request(app).delete(`${base}/execution/areas/${bedroom.body.data.area.id}`).set('Authorization', auth)
                 .query({ expectedUpdatedAt: bedroom.body.data.area.updatedAt }).expect(200);
             await setTotal(43.25);
-            expect(await current()).toMatchObject([{ calculatedAreaM2: 0 }]);
+            expect(await current()).toMatchObject([{ calculatedAreaM2: null }]);
             await setTotal(42);
             expect(await current()).toMatchObject([{ calculatedAreaM2: null }]);
             const saved = await prisma.inspecciones.inspectionArea.findUnique({ where: { id: wall.id } });

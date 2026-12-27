@@ -6,6 +6,7 @@ import { editInformativePhoto, newObservationCapture, saveObservationCapture, ty
 import type { ObservationSteps } from '../../hooks/useInspectionSteps';
 import { captureDraftHasChanges } from '../../utils/captureDraftChanges';
 import type { InspectionArea, InspectionObservation, InspectionPhoto } from '../../types';
+import { isWallArea } from '../../utils/wallMeasurements';
 import { createLocalId, getPendingQueueItems, getServerIdForLocalId } from '../../utils/offlineDb';
 import { downloadPhotoCopy } from '../../utils/unsavedPhotos';
 import inspectionService from '../../services/inspection.service';
@@ -49,6 +50,9 @@ export const ModuleObservaciones = memo(({
     const dirty = current && captureDraftHasChanges(current);
     const showEditor = steps ? steps.editing : editing;
     const areaPhotos = photos.filter(photo => photo.areaId === areaId);
+    // Walls are only a calculated figure. Keep them reachable if they already hold evidence.
+    const capturable = areas.filter(item => !isWallArea(item.name) || photos.some(photo => photo.areaId === item.id)
+        || observations.some(observation => observation.areaId === item.id && !observation.title.startsWith('Superficie de muros y vanos ')));
     const areaObservations = observations.filter(observation => observation.areaId === areaId);
 
     useEffect(() => {
@@ -138,8 +142,8 @@ export const ModuleObservaciones = memo(({
                 </div>
             )}
             {!draft.ready && <p role="status" className="p-3 text-sm">Recuperando el borrador de observaciones…</p>}
-            {areas.length === 0 && <p className="rounded-xl border border-dashed p-4 text-sm text-slate-500">Crea un área para registrar fotos y observaciones.</p>}
-            {areas.map(item => (
+            {capturable.length === 0 && <p className="rounded-xl border border-dashed p-4 text-sm text-slate-500">Crea un área para registrar fotos y observaciones.</p>}
+            {capturable.map(item => (
                 <button key={item.id} type="button" disabled={!draft.ready || Boolean(areaId && editing)}
                     onClick={() => { setFeedback(''); if (steps) steps.select(item.id); else void draft.setValue(emptySelection(item.id)); }}
                     className="flex min-h-14 w-full items-center gap-3 rounded-xl border border-slate-200 p-3 text-left hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:hover:bg-slate-800">

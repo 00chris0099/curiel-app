@@ -167,7 +167,8 @@ function appendMetrics(children, model, media, headerColor) {
                 cell(gutter, [paragraph('', { spacing: { after: 0, line: 20 } })]),
                 cell(rightWidth, [heading('Plano del inmueble', HeadingLevel.HEADING_2), ...plan]),
             ] })],
-        }), paragraph(model.complianceText, { spacing: { before: 180, after: 100 } }));
+        }));
+        if (model.complianceText) children.push(paragraph(model.complianceText, { spacing: { before: 180, after: 100 } }));
         if (initial) children.push(heading('Observaciones de muros y vanos', HeadingLevel.HEADING_2), detailParagraph(initial));
     });
     for (const part of continued) {

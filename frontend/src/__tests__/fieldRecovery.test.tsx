@@ -5,9 +5,10 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter, useLocation, useNavigate } from 'react-router-dom';
 import { useInspectionSteps } from '../hooks/useInspectionSteps';
 import { bitmapOptions } from '../utils/inspectionPhotoInput';
-import { calculateWallMeasurement } from '../utils/wallMeasurements';
+import { automaticMetricNote, calculateWallMeasurement } from '../utils/wallMeasurements';
 import { captureDraftHasChanges } from '../utils/captureDraftChanges';
 import { ModuleAreas } from '../pages/execution/ModuleAreas';
+import { ModuleObsMetrica } from '../pages/execution/ModuleObsMetrica';
 import type { InspectionArea } from '../types';
 
 function Journey() {
@@ -37,28 +38,63 @@ it('Atrás vuelve al ambiente, luego a observaciones, sin salir a inspecciones',
     expect(screen.getByRole('status')).not.toHaveTextContent('sala');
 });
 
-it('distingue una diferencia negativa de una medida cero válida', () => {
+it('exige que quede espacio para muros y vanos', () => {
     const areas = [{ name: 'Cocina', calculatedAreaM2: 30.25 }, { name: 'Muros y vanos', calculatedAreaM2: 2 }] as InspectionArea[];
     expect(calculateWallMeasurement(20, areas)).toMatchObject({ state: 'excess', difference: -10.25 });
-    expect(calculateWallMeasurement(30.25, areas)).toMatchObject({ state: 'ready', difference: 0 });
+    expect(calculateWallMeasurement(30.25, areas)).toMatchObject({ state: 'excess', difference: 0 });
     expect(calculateWallMeasurement(35.5, areas)).toMatchObject({ state: 'ready', difference: 5.25 });
 });
 
-it('avisa la diferencia mientras se edita el ambiente, antes de guardar', async () => {
-    const update = vi.fn();
-    render(<ModuleAreas accountId="live-wall-inspector" inspectionId="live-wall-visit"
-        areas={[{ id: 'sala', name: 'SALA', category: 'social', status: 'pendiente', calculatedAreaM2: 43.25 }] as InspectionArea[]}
+const rooms = [
+    { id: 'sala', name: 'SALA', category: 'social', status: 'pendiente', calculatedAreaM2: 30, lengthM: 6, widthM: 5 },
+    { id: 'cocina', name: 'COCINA', category: 'cocina', status: 'pendiente', calculatedAreaM2: 13.25, lengthM: 13.25, widthM: 1 },
+    { id: 'muros', name: 'MUROS Y VANOS', category: 'estructura/acabados', status: 'pendiente', calculatedAreaM2: 6.75 },
+] as InspectionArea[];
+
+it('edita todas las medidas a la vez, bloquea el exceso y nunca ofrece editar muros y vanos', async () => {
+    const update = vi.fn().mockResolvedValue(true);
+    render(<ModuleAreas accountId="live-wall-inspector" inspectionId="live-wall-visit" areas={rooms}
         totalSquareMeters={50} busyAction={null} canEdit getEntitySyncState={() => 'synced'}
-        onCreateDefaultAreas={vi.fn()} onCreateArea={vi.fn()} onUpdateArea={update} onDeleteArea={vi.fn()} />);
-    const edit = screen.getByRole('button', { name: /^SALA/ });
+        onCreateDefaultAreas={vi.fn()} onCreateArea={vi.fn()} onUpdateAreas={update} onDeleteArea={vi.fn()} />);
+    expect(screen.queryByRole('spinbutton')).toBeNull();
+    const edit = screen.getByRole('button', { name: 'Editar medidas' });
     await waitFor(() => expect(edit).toBeEnabled());
     fireEvent.click(edit);
-    const size = screen.getByRole('spinbutton', { name: 'Metros cuadrados' });
-    fireEvent.change(size, { target: { value: '53.99' } });
-    expect(screen.getByRole('status')).toHaveTextContent(/superan el área declarada por 3[.,]99 m²/);
-    fireEvent.change(size, { target: { value: '50' } });
-    expect(screen.getByRole('status')).toHaveTextContent(/Cálculo automático: 0[.,]00 m²/);
-    expect(update).not.toHaveBeenCalled();
+    expect(screen.getAllByRole('spinbutton')).toHaveLength(2);
+    expect(screen.queryByLabelText(/de MUROS Y VANOS/)).toBeNull();
+    const sala = screen.getByLabelText('Metros cuadrados de SALA');
+    const save = screen.getByRole('button', { name: 'Guardar medidas' });
+    fireEvent.change(sala, { target: { value: '40.74' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(/superan el área declarada por 3[.,]99 m²/);
+    expect(save).toBeDisabled();
+    fireEvent.change(sala, { target: { value: '36.75' } });
+    expect(screen.getByRole('alert')).toHaveTextContent(/no queda espacio para Muros y vanos/);
+    expect(save).toBeDisabled();
+    fireEvent.change(sala, { target: { value: '32' } });
+    expect(screen.getByRole('status')).toHaveTextContent('Quedan 4.75 m² para Muros y vanos.');
+    fireEvent.click(save);
+    await waitFor(() => expect(update).toHaveBeenCalledTimes(1));
+    expect(Object.keys(update.mock.calls[0][0])).toEqual(['sala']);
+    expect(update.mock.calls[0][0].sala).toMatchObject({ m2: '32', initialM2: '30' });
+    await waitFor(() => expect(screen.queryByRole('spinbutton')).toBeNull());
+});
+
+it('la observación métrica es automática según el 12 %, editable y avisa si queda desactualizada', () => {
+    const note = (total: number) => automaticMetricNote(calculateWallMeasurement(total, rooms));
+    expect(note(49.14)).toMatch(/representan el 11\.99% del área total, por lo que el área se encuentra conforme\.$/);
+    expect(note(50)).toMatch(/representan el 13\.50% .* se encuentra no conforme\.$/);
+    expect(note(43.25)).toBe('');
+    const change = vi.fn();
+    const view = (metricNotes: string) => <ModuleObsMetrica areas={rooms} totalSquareMeters={50} automaticNote={note(50)}
+        metricNotes={metricNotes} hasUnsavedChanges={false} canEdit onChange={change} onSaveMetric={vi.fn()} />;
+    const { rerender } = render(view(''));
+    expect(screen.getByRole('textbox')).toHaveValue(note(50));
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Texto propio' } });
+    expect(change).toHaveBeenCalledWith('Texto propio');
+    rerender(view('Los muros y vanos representan el 11.99% del total.'));
+    expect(screen.getByRole('alert')).toHaveTextContent('ahora es 13.50%');
+    fireEvent.click(screen.getByRole('button', { name: 'Usar texto automático' }));
+    expect(change).toHaveBeenLastCalledWith(note(50));
 });
 
 it('limita la decodificación de una foto grande y no agranda una pequeña', () => {

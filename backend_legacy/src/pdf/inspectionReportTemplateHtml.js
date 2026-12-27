@@ -124,7 +124,7 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
             ${index === measured.length - 1 ? `<tr class="tot"><td>TOTAL</td><td>${e(formatMetric(totalArea))}</td></tr>` : ''}</tbody></table>
             ${index ? '' : `<figure class="plan"><h3>Plano del inmueble</h3>${photo(planPhoto, 'Plano del inmueble', 1000)}
                 ${metricLayout ? note(metricLayout.caption) : inline(planPhoto?.caption).length <= 160 ? note(planPhoto?.caption) : ''}</figure>`}</div>
-            ${index ? '' : `<p class="note">${e(complianceText)}</p>${metricLayout
+            ${index ? '' : `${complianceText ? `<p class="note">${e(complianceText)}</p>` : ''}${metricLayout
                 ? metricLayout.initial ? `<div class="wall-notes"><h3>Observaciones de muros y vanos</h3><p class="prose">${e(metricLayout.initial)}</p></div>` : ''
                 : metricNotesInline && metricNotes ? `<p class="prose">${e(metricNotes)}</p>` : ''}`}`);
     });

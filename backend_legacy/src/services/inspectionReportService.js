@@ -7,7 +7,8 @@ const { AppError } = require('../middlewares/errorHandler');
 const { buildInspectionReportHtml, buildReportModel, usesLegacyLayout, usesCorporateArchive, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, isDepaInspectLayout, escapeHtml } = require('../pdf/inspectionReportTemplate');
 const { corporatePrintOptions } = require('../pdf/historical/inspectionReportLayoutA4');
 const { loadReportMedia } = require('../pdf/reportMedia');
-const { buildConclusionEvidence, conclusionHighlights } = require('../pdf/inspectionConclusionDraft');
+const { buildConclusionEvidence, conclusionHighlights, isComputedMetricObservation } = require('../pdf/inspectionConclusionDraft');
+const { automaticMetricNote, calculateWallMeasurement, countsTowardArea, declaredSquareMeters, isWallArea } = require('../utils/wallMeasurements');
 const adminSignatureService = require('./adminSignatureService');
 const reportJobQueue = require('./reportJobQueue');
 const reportFileCache = require('./reportFileCache');
@@ -180,6 +181,13 @@ class InspectionReportService {
             where: { inspectionId_sourceVersion: { inspectionId, sourceVersion: evidence.sourceVersion } },
         }) : null;
         const highlights = reviewed?.approvedAt ? conclusionHighlights(evidence, reviewed.selection) : [];
+        // Closed inspections without an archive keep the content they were approved with.
+        const automaticMetrics = Boolean(tx) || !['finalizada', 'cancelada'].includes(inspection.status);
+        const reportObservations = automaticMetrics
+            ? sortedObservations.filter(item => !isComputedMetricObservation(item)) : sortedObservations;
+        const metricNotes = automaticMetrics && !summary?.metricNotes?.trim()
+            ? automaticMetricNote(calculateWallMeasurement(declaredSquareMeters(inspection.notes), sortedAreas)) || null
+            : summary?.metricNotes;
         const roleNames = inspector?.roles.map(({ role }) => role.name) || [];
         const report = {
             inspection: {
@@ -192,19 +200,21 @@ class InspectionReportService {
                 },
             },
             metadata,
-            areas: sortedAreas.map(({ id, name, calculatedAreaM2 }) => ({ id, name, calculatedAreaM2 })),
-            observations: sortedObservations.map(({ id, areaId, title, description, severity, type, recommendation, metricValue, metricUnit }) =>
+            areas: sortedAreas.map(({ id, name, category, calculatedAreaM2 }) => ({ id, name, calculatedAreaM2,
+                ...(automaticMetrics && !isWallArea(name) && !countsTowardArea({ name, category }) ? { outsideDeclared: true } : {}) })),
+            observations: reportObservations.map(({ id, areaId, title, description, severity, type, recommendation, metricValue, metricUnit }) =>
                 ({ id, areaId, title, description, severity, type, recommendation, metricValue, metricUnit })),
             photos: photos.map(({ id, url, type, areaId, observationId, caption, isMain, createdAt }) =>
                 ({ id, url, type, areaId, observationId, caption, isMain, createdAt })),
             summary: summary ? {
                 generalConclusion: summary.generalConclusion,
-                metricNotes: summary.metricNotes,
+                metricNotes,
                 finalRecommendations: summary.finalRecommendations,
                 totalAreaM2: summary.totalAreaM2 == null ? null : Number(summary.totalAreaM2),
             } : null,
-            recommendations: this._buildRecommendationGroups(sortedObservations, summary),
+            recommendations: this._buildRecommendationGroups(reportObservations, summary),
             conclusionPolicy: 'observed-v1',
+            ...(automaticMetrics ? { metricPolicy: 'automatic-v1' } : {}),
             ...(highlights.length ? { conclusionHighlights: highlights } : {}),
             inspectorSignature: inspectorSignature ? { signatureUrl: inspectorSignature.signatureUrl } : null,
             adminSignature,

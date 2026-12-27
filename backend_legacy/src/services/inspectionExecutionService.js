@@ -7,7 +7,7 @@ const notificationService = require('./notificationService');
 const { scheduleReportPreparation, wakeReportPreparation } = require('./reportPreparation');
 const { readEvidence, scheduleConclusionDraft, wakeConclusionDrafts } = require('./inspectionConclusionService');
 const logger = require('../utils/logger');
-const { isWallArea, calculateWallMeasurement, declaredSquareMeters, metricCents } = require('../utils/wallMeasurements');
+const { isWallArea, calculateWallMeasurement, declaredSquareMeters, metricCents, WALL_LIMIT_PERCENT } = require('../utils/wallMeasurements');
 const { observationFields: observationText, photoFields: photoText, summaryFields: summaryText,
     assertReportTextLimits, reportTextIssues, normalizeReportText } = require('../utils/reportTextLimits');
 
@@ -685,7 +685,9 @@ class InspectionExecutionService {
             throw new AppError('Registra el área total declarada del inmueble antes de finalizar.', 422, 'DECLARED_AREA_REQUIRED');
         }
         if (measurement.state === 'excess') {
-            throw new AppError(`Los ambientes superan el área declarada por ${(-measurement.difference).toFixed(2)} m². Corrige las medidas antes de finalizar.`,
+            throw new AppError(measurement.difference === 0
+                ? 'Los ambientes ocupan toda el área declarada y no queda espacio para Muros y vanos. Corrige las medidas antes de finalizar.'
+                : `Los ambientes superan el área declarada por ${(-measurement.difference).toFixed(2)} m². Corrige las medidas antes de finalizar.`,
                 422, 'WALL_AREA_INCONSISTENT', { excessM2: -measurement.difference });
         }
         if (measurement.state !== 'ready' || !measurement.wall) {
@@ -743,7 +745,7 @@ class InspectionExecutionService {
     }
 
     async _upsertMurosObservation(inspectionId, areaId, percentage, murosM2, totalM2, userId, tx) {
-        const isExceeded = percentage > 12;
+        const isExceeded = percentage > WALL_LIMIT_PERCENT;
         const pctText = percentage.toFixed(1);
 
         const title = isExceeded

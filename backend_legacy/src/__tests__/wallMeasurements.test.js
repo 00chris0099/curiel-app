@@ -4,9 +4,10 @@ jest.mock('../services/inspectionPhotoOriginal', () => ({}));
 jest.mock('../services/notificationService', () => ({}));
 jest.mock('../services/reportPreparation', () => ({}));
 jest.mock('../utils/logger', () => ({}));
+jest.mock('../services/adminSignatureService', () => ({ getSignature: async () => null }));
 
 const execution = require('../services/inspectionExecutionService');
-const { calculateWallMeasurement } = require('../utils/wallMeasurements');
+const { automaticMetricNote, calculateWallMeasurement } = require('../utils/wallMeasurements');
 
 const note = (total) => `[department-inspection-meta]\n${JSON.stringify({ squareMeters: total })}\n[/department-inspection-meta]`;
 const room = (name, calculatedAreaM2, category = 'interior') => ({ name, calculatedAreaM2, category });
@@ -34,22 +35,54 @@ it('calcula con el total declarado y respeta la inclusión explícita de un anex
     });
 });
 
-it('confirma un cero real y calcula el porcentaje sobre el área declarada', async () => {
-    const db = database(43.25, [room('Sala', 43.25), legacyWall]);
+it('calcula el porcentaje sobre el área declarada al cerrar', async () => {
+    const db = database(50, [room('Sala', 43.25), legacyWall]);
     await expect(execution.confirmWallMeasurement('inspection', 'inspector', db)).resolves.toMatchObject({
-        state: 'ready', difference: 0
+        state: 'ready', difference: 6.75
     });
     expect(db.inspectionArea.update).toHaveBeenCalledWith({
-        where: { id: 'wall' }, data: { calculatedAreaM2: 0, lengthM: 0, widthM: 1, measurementMode: 'automatico' }
+        where: { id: 'wall' }, data: { calculatedAreaM2: 6.75, lengthM: 6.75, widthM: 1, measurementMode: 'automatico' }
     });
     expect(db.inspectionObservation.create).toHaveBeenCalledWith({
-        data: expect.objectContaining({ areaId: 'wall', description: expect.stringContaining('0.0%') })
+        data: expect.objectContaining({ areaId: 'wall', description: expect.stringContaining('13.5%') })
     });
+});
+
+it.each([[50, 44, '12.00%', 'conforme'], [50, 43.99, '12.02%', 'no conforme']])(
+    'con %s m² declarados y %s medidos la nota indica %s y %s', (total, measured, percent, verdict) => {
+        const text = automaticMetricNote(calculateWallMeasurement(total, [room('Sala', measured)]));
+        expect(text).toContain(`representan el ${percent} del área total, por lo que el área se encuentra ${verdict}.`);
+    });
+
+it('el informe lleva la nota automática o la editada, sin anexos ni hallazgo duplicado', async () => {
+    const reports = require('../services/inspectionReportService');
+    const { buildReportModel, buildInspectionReportHtml } = require('../pdf/inspectionReportTemplate');
+    const areas = [{ ...room('Sala', 43.25), id: 'sala' }, { ...room('Depósito', 5), id: 'dep' }, { ...room('MUROS Y VANOS', 6.75), id: 'wall' }];
+    const load = (status, metricNotes) => reports.loadSnapshot({ id: 'i', status, notes: note(50), projectName: 'P' }, {
+        inspectionArea: { findMany: async () => areas },
+        inspectionObservation: { findMany: async () => [{ id: 'auto', areaId: 'wall', type: 'estructura', severity: 'critica',
+            title: 'Superficie de muros y vanos fuera de rango', description: 'El área de muros y vanos representa el 13.5% del total.' }] },
+        photo: { findMany: async () => [] }, signature: { findMany: async () => [] },
+        inspectionSummary: { findUnique: async () => ({ metricNotes, totalAreaM2: 50 }) },
+        inspectionConclusionDraft: { findUnique: async () => null },
+    }).then(({ report }) => report);
+    const report = await load('en_proceso', null);
+    expect(report.summary.metricNotes).toContain('13.50% del área total');
+    expect(report.observations).toEqual([]);
+    const model = buildReportModel(report);
+    const rows = model.metricLayout.pages.flat();
+    expect(rows.map(area => area.name)).toEqual(['Sala', 'MUROS Y VANOS']);
+    expect(rows.reduce((sum, area) => sum + area.calculatedAreaM2, 0)).toBe(model.totalArea);
+    const html = buildInspectionReportHtml(report, { preview: true });
+    expect(html).toContain('se encuentra no conforme.');
+    expect(html).not.toContain('Porcentaje de muros y vanos registrado');
+    expect((await load('en_proceso', 'Texto del inspector')).summary.metricNotes).toBe('Texto del inspector');
 });
 
 it.each([
     [null, [room('Sala', 43.25), legacyWall], 'DECLARED_AREA_REQUIRED'],
     [50, [room('Sala', 53.99), legacyWall], 'WALL_AREA_INCONSISTENT'],
+    [50, [room('Sala', 50), legacyWall], 'WALL_AREA_INCONSISTENT'],
     [50, [room('Sala', 43.25), room('Dormitorio', null), legacyWall], 'MURS_Y_VANOS_REQUIRED']
 ])('rechaza el cierre si el total es %s y la medición no está lista', async (total, areas, code) => {
     const db = database(total, areas);
