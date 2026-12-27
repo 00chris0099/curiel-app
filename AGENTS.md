@@ -167,5 +167,6 @@ npx --prefix backend_legacy jest path/to/file.test.js -t "name of test" --runInB
 ## Finishing work
 - Whenever you finish a task, commit it and push the current branch to the connected repository (`origin`).
 - Run the relevant tests and the frontend build before pushing, and report anything that could not be verified.
+- After pushing to `main`, check the GitHub workflows (`gh run list --branch main`). They must all pass; if one fails, fix it before calling the task done.
 - Never force-push, and never commit secrets or `.env` files.
 - Push to the branch you are working on. Do not push to or merge into `main` unless the user asks for it.

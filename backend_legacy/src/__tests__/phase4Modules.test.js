@@ -76,6 +76,8 @@ test('un rechazo de credenciales pospone una notificación sin gastar su último
     await prisma.notificaciones.notificationPreference.upsert({
         where: { userId: first.id }, create: { userId: first.id, emailEnabled: true }, update: { emailEnabled: true },
     });
+    // Other test files leave queued emails in this shared database; one of them would take the simulated rejection.
+    await prisma.notificaciones.notification.updateMany({ where: { emailNextAttempt: { not: null } }, data: { emailNextAttempt: null } });
     const now = new Date();
     const job = await prisma.notificaciones.notification.create({ data: {
         userId: first.id, type: 'test', title: 'Correo ficticio', message: 'No se envía por Internet',
