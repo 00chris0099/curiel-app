@@ -82,8 +82,8 @@ export const ModuleFotoPlano = memo(({
                         <div>
                             <p className="text-sm font-medium text-gray-900 dark:text-white">Plano</p>
                             <p className="text-xs text-gray-500 dark:text-gray-400">
-                                {getEntitySyncState('photo', mainPhoto.id) === 'pending' && 'Pendiente de sincronizar'}
-                                {getEntitySyncState('photo', mainPhoto.id) === 'failed' && 'Error al sincronizar'}
+                                {getEntitySyncState('photo', mainPhoto.id) === 'pending' && 'Guardado en el celular'}
+                                {getEntitySyncState('photo', mainPhoto.id) === 'failed' && 'Por revisar'}
                                 {(getEntitySyncState('photo', mainPhoto.id) === 'synced' || getEntitySyncState('photo', mainPhoto.id) === undefined) && 'Guardado'}
                             </p>
                         </div>

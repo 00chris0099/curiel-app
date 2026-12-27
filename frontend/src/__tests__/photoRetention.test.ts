@@ -1,14 +1,12 @@
 // @vitest-environment node
 import 'fake-indexeddb/auto';
 import { afterEach, expect, it, vi } from 'vitest';
-import { keepOfflineCapture, phoneCopyName } from '../services/phoneCopy.service';
+import { keepPhoneCopy, phoneCopyName, savePhoneCopies } from '../services/phoneCopy.service';
 import { acknowledgeSyncItem, addSyncQueueItem, getPendingQueueItems, mergeExecutionWithQueue, newPhotoIdentity, saveCachedExecutionData } from '../utils/offlineDb';
 import { archivePhoto, getArchivedPhotos, hasLowPhotoSpace, photoArchiveDays, pruneArchivedPhotos, withoutPhoneCopy } from '../utils/photoArchive';
 import { downloadPhotoCopy } from '../utils/unsavedPhotos';
 import type { InspectionExecutionData, InspectionPhoto } from '../types';
 
-const connection = vi.hoisted(() => ({ connectivity: 'no-link', manualOnlineEnabled: true }));
-vi.mock('../services/connectivity', () => ({ getConnectionSnapshot: () => connection }));
 vi.mock('../utils/unsavedPhotos', async original => ({ ...await original<object>(), downloadPhotoCopy: vi.fn() }));
 
 const context = { type: 'area' as const, areaId: 'sala' };
@@ -88,16 +86,27 @@ it('con poco espacio libera primero lo más antiguo ya sincronizado', async () =
     expect((await getArchivedPhotos(user, 'visita')).map(item => item.key)).toEqual(['f10', 'f11', 'f12']);
 });
 
-it('sin conexión deja copia en el teléfono y con conexión no', async () => {
+it('cada foto tomada deja una copia en el celular, sin depender de la conexión', async () => {
+    vi.stubGlobal('navigator', { userAgent: 'Android', maxTouchPoints: 5 });
     const user = 'copias';
     const files = [{ file: photo() }];
-    connection.connectivity = 'reachable';
-    expect(await keepOfflineCapture(user, files[0].file)).toBe(false);
-    expect(downloadPhotoCopy).not.toHaveBeenCalled();
     expect(await withoutPhoneCopy(user, files)).toEqual(files);
-    connection.connectivity = 'unreachable';
-    expect(await keepOfflineCapture(user, files[0].file)).toBe(true);
+    expect(await keepPhoneCopy(user, files[0].file)).toBe(true);
     expect(downloadPhotoCopy).toHaveBeenCalledExactlyOnceWith(files[0].file, expect.stringMatching(/^CURIEL_2023-11-1\d_[\d-]+\.jpg$/));
     expect(await withoutPhoneCopy(user, files)).toEqual([]);
     expect(phoneCopyName(new File([], 'IMG.HEIC', { lastModified: 1 }))).toMatch(/\.heic$/);
+});
+
+it('en iPhone reúne las copias en una sola hoja y no las da por guardadas si se cancela', async () => {
+    const share = vi.fn().mockRejectedValueOnce(new DOMException('', 'AbortError')).mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'iPhone', maxTouchPoints: 5, canShare: () => true, share });
+    const user = 'iphone';
+    const files = [{ file: photo('a') }, { file: photo('bb') }];
+    expect(await keepPhoneCopy(user, files[0].file)).toBe(false);
+    await expect(savePhoneCopies(user, files.map(({ file }) => file))).rejects.toThrow();
+    expect(await withoutPhoneCopy(user, files)).toEqual(files);
+    await savePhoneCopies(user, files.map(({ file }) => file));
+    expect(share.mock.calls[1][0].files).toHaveLength(2);
+    expect(await withoutPhoneCopy(user, files)).toEqual([]);
+    expect(downloadPhotoCopy).not.toHaveBeenCalled();
 });

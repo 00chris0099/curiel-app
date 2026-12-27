@@ -14,6 +14,7 @@ import { useOfflinePhotoDisplay } from '../hooks/useOfflinePhotoDisplay';
 import { fieldsChanged, photoFields } from '../utils/offlineEdits';
 import { automaticMetricNote, calculateWallMeasurement, isWallArea, wallMeasurementMessage } from '../utils/wallMeasurements';
 import { syncTransportAvailable } from '../services/connectivity';
+import { needsAttention } from '../services/sync.service';
 import inspectionService from '../services/inspection.service';
 import { loadFieldExecution } from '../services/fieldExecution.service';
 import { PhonePhotoCopies } from '../components/inspections/PhonePhotoCopies';
@@ -43,8 +44,6 @@ import {
     getExecutionWorkspace,
     getFieldDraft,
     getInspectionDraftIssues,
-    getOfflinePhotoPreviews,
-    prepareOfflinePhotos,
     saveFieldDraft,
     writeExecutionDraft,
     mergeExecutionWithQueue,
@@ -120,8 +119,6 @@ export const InspectionExecution = () => {
     const trackedDraft = useRef<ExecutionDraftState | null>(null);
     const submitting = useRef(false);
     const [queueItems, setQueueItems] = useState<OfflineSyncItem[]>([]);
-    const [previewRevision, setPreviewRevision] = useState(0);
-    const preparingPhotos = useRef<AbortController | null>(null);
 
     const loadExecution = useCallback(async (isInitialLoad = false, preferSnapshot = false) => {
         if (!id) {
@@ -164,9 +161,11 @@ export const InspectionExecution = () => {
     const {
         effectiveOnline: isOnline,
         pendingCount,
+        attentionCount,
+        cloudCount,
         isSyncing,
-        serverConfirmed,
         syncNow,
+        syncSoon,
         refreshPendingCount,
     } = useOfflineSync(id, async () => {
         await loadExecution(false, true);
@@ -240,8 +239,7 @@ export const InspectionExecution = () => {
     const areas = useMemo(() => Array.isArray(execution?.areas) ? execution.areas : [], [execution?.areas]);
     const observations = useMemo(() => Array.isArray(execution?.observations) ? execution.observations : [], [execution?.observations]);
     const sourcePhotos = useMemo(() => Array.isArray(execution?.photos) ? execution.photos : [], [execution?.photos]);
-    useEffect(() => () => { preparingPhotos.current?.abort(); }, [draftScope]);
-    const photoSource = useOfflinePhotoDisplay(accountId, id, sourcePhotos, queueItems, isOnline, previewRevision);
+    const photoSource = useOfflinePhotoDisplay(accountId, id, sourcePhotos, queueItems, isOnline);
     const photos = sourcePhotos.map(photo => ({ ...photo, url: photoSource(photo) || '' }));
     const summary = execution?.summary ?? null;
     const inspection = execution?.inspection || null;
@@ -272,7 +270,8 @@ export const InspectionExecution = () => {
             || ('targetId' in item && item.targetId === entityId)
         ));
 
-        return related?.syncStatus || 'synced';
+        if (!related) return 'synced';
+        return needsAttention(related) ? 'failed' : 'pending';
     }, [queueItems]);
 
     const withBusyAction = async (action: string, callback: () => Promise<void>) => {
@@ -609,7 +608,7 @@ export const InspectionExecution = () => {
                         ...(metricDraft !== null ? { metricNotes: metricToSave(metricDraft) } : {}),
                     },
                 });
-                toast.success('Cierre guardado. El PDF y la propuesta de conclusión se preparan al sincronizar.');
+                toast.success('Cierre guardado. El PDF y la propuesta de conclusión se preparan cuando todo llegue al servidor.');
             });
         } catch {
             toast.error('No se pudo comprobar qué falta guardar. Reintenta antes de cerrar la inspección.');
@@ -757,40 +756,16 @@ export const InspectionExecution = () => {
                     <ReportPreparationStatus key={draftScope} inspectionId={id} online={isOnline} />
                 </div>
             )}
-            {id && accountId && <PhonePhotoCopies key={draftScope} accountId={accountId} inspectionId={id} />}
-            {sourcePhotos.length > 0 && (
-                <div className="mb-3 flex items-center justify-between gap-2 text-sm">
-                    {isOnline ? (
-                        <button type="button" className="btn btn-secondary" disabled={Boolean(busyAction)} onClick={() => {
-                            void withBusyAction('offline-photos', async () => {
-                                const controller = new AbortController();
-                                preparingPhotos.current = controller;
-                                try {
-                                    await prepareOfflinePhotos(accountId, sourcePhotos, controller.signal);
-                                    if (controller.signal.aborted) return;
-                                    const saved = await getOfflinePhotoPreviews(accountId, sourcePhotos);
-                                    setPreviewRevision(rev => rev + 1);
-                                    toast.success(`${saved.size} de ${sourcePhotos.length} fotos guardadas para consulta sin conexión`);
-                                } finally {
-                                    if (preparingPhotos.current === controller) preparingPhotos.current = null;
-                                }
-                            });
-                        }}>{busyAction === 'offline-photos' ? 'Guardando fotos…' : 'Guardar fotos para usar sin conexión'}</button>
-                    ) : (
-                        <p role="status">Algunas fotos pueden requerir conexión si no se guardaron antes en este equipo.</p>
-                    )}
-                </div>
-            )}
-            {(pendingCompletion || queueItems.some((item) => item.syncStatus === 'failed')) && (
+            {(pendingCompletion || queueItems.some(needsAttention)) && (
                 <div className="card mb-3 space-y-2 px-4 py-3 text-sm" role="status">
                     {pendingCompletion && (
                         <div className="flex items-center justify-between gap-3">
-                            <span>Cierre guardado en este equipo. El PDF se preparará cuando se sincronice toda la evidencia.</span>
+                            <span>Cierre guardado en este equipo. El PDF se preparará cuando todas las fotos lleguen al servidor.</span>
                             <button type="button" className="btn btn-secondary" disabled={isSyncing}
                                 onClick={() => handleDiscardChange(pendingCompletion)}>Cancelar envío</button>
                         </div>
                     )}
-                    {queueItems.filter((item) => item.syncStatus === 'failed').map((item) => (
+                    {queueItems.filter(needsAttention).map((item) => (
                         <div key={item.id} className="space-y-2">
                             <span className="text-red-700 dark:text-red-300">{item.errorMessage || 'Cambio pendiente de reintento'}</span>
                             <div>
@@ -798,7 +773,7 @@ export const InspectionExecution = () => {
                                     onCorrected={() => {
                                         void loadExecution(false, true);
                                         void refreshPendingCount();
-                                        if (isOnline) void syncNow();
+                                        void syncSoon();
                                     }} />
                             </div>
                             {!isCompletionItem(item) && (
@@ -901,19 +876,20 @@ export const InspectionExecution = () => {
                 </ModuleGrid>
             </div>
 
+            {id && accountId && <PhonePhotoCopies key={draftScope} accountId={accountId} inspectionId={id} />}
+
             {/* Bottom bar: Connection status + Terminado button */}
             <div className="fixed bottom-0 left-0 right-0 z-30 border-t border-gray-200 bg-white/95 px-3 py-2 backdrop-blur-sm dark:border-gray-700 dark:bg-gray-900/95 lg:hidden">
                 <div className="flex items-center justify-between gap-3">
-                    {/* Offline/Online toggle */}
+                    {/* Connection and saved state */}
                     <div className="flex items-center gap-2">
                         <ConnectionStatus
                             pendingCount={pendingCount}
-                            onSyncNow={syncNow}
+                            attentionCount={attentionCount}
+                            cloudCount={cloudCount}
+                            onRetry={syncNow}
                             isSyncing={isSyncing}
                         />
-                        <span className="text-xs text-gray-500 dark:text-gray-400">
-                            {pendingCount > 0 ? `${pendingCount} por confirmar` : serverConfirmed ? 'Confirmado por el servidor' : isOnline ? 'Sin cambios pendientes' : 'Sin conexión'}
-                        </span>
                     </div>
 
                     {/* Terminado button */}
@@ -952,12 +928,11 @@ export const InspectionExecution = () => {
                     <div className="flex items-center gap-3">
                         <ConnectionStatus
                             pendingCount={pendingCount}
-                            onSyncNow={syncNow}
+                            attentionCount={attentionCount}
+                            cloudCount={cloudCount}
+                            onRetry={syncNow}
                             isSyncing={isSyncing}
                         />
-                        <span className="text-sm text-gray-600 dark:text-gray-400">
-                            {pendingCount > 0 ? `${pendingCount} cambio${pendingCount > 1 ? 's' : ''} pendiente${pendingCount > 1 ? 's' : ''} de sincronizar` : inspection.status === 'lista_revision' ? 'Envío confirmado por el servidor' : 'Sin cambios pendientes'}
-                        </span>
                     </div>
                     {canCompleteExecution && !pendingCompletion && <button
                         type="button"

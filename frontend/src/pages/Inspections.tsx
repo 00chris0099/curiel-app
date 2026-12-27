@@ -4,6 +4,7 @@ import toast from 'react-hot-toast';
 import { canUseOfflineSnapshot, getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
 import { InspectionsSkeleton } from '../components/Skeleton';
+import ConnectionStatus from '../components/ConnectionStatus';
 import { useOfflineSync } from '../hooks/useOfflineSync';
 import inspectionService from '../services/inspection.service';
 import { useAuthStore } from '../store/authStore';
@@ -27,7 +28,7 @@ export const Inspections = () => {
     const navigate = useNavigate();
     const { user } = useAuthStore();
     const accountId = user?.id || '';
-    const { effectiveOnline, pendingCount, lastSyncError, serverConfirmed } = useOfflineSync();
+    const { effectiveOnline, pendingCount, attentionCount, cloudCount, lastSyncError, serverConfirmed } = useOfflineSync();
     const [inspections, setInspections] = useState<Inspection[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
@@ -134,10 +135,7 @@ export const Inspections = () => {
                 )}
             </div>
 
-                    {pendingCount > 0 && <p role="status" className="text-sm text-slate-700 dark:text-slate-200">
-                {pendingCount} {pendingCount === 1 ? 'cambio guardado' : 'cambios guardados'} en este teléfono. Pendiente de confirmación del servidor.
-            </p>}
-            {serverConfirmed && <p role="status" className="text-sm">Cambios confirmados por el servidor.</p>}
+            {pendingCount > 0 && <ConnectionStatus pendingCount={pendingCount} attentionCount={attentionCount} cloudCount={cloudCount} />}
             {lastSyncError && <p role="alert" className="text-sm text-red-700 dark:text-red-300">{lastSyncError}</p>}
             <nav aria-label="Vistas de inspecciones" className="flex flex-wrap gap-2">
                 <button type="button" className={`btn ${statusFilter === '' ? 'btn-primary' : 'btn-secondary'}`} aria-pressed={statusFilter === ''}

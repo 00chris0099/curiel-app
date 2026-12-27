@@ -62,22 +62,27 @@ if (config.server.env === 'development') {
 const healthPath = `/${config.server.apiVersion}/health`;
 const isHealth = req => req.path === healthPath && ['GET', 'HEAD'].includes(req.method);
 const healthLimiter = rateLimit({ windowMs: 60_000, max: 90 });
+const signedUser = (req) => {
+    if (req.signedUser !== undefined) return req.signedUser;
+    req.signedUser = null;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+        try {
+            const payload = jwt.verify(authHeader.slice(7), config.jwt.secret, { algorithms: ['HS256'] });
+            if (typeof payload.userId === 'string') req.signedUser = payload.userId;
+        } catch {
+            // Sin sesión válida se limita por IP
+        }
+    }
+    return req.signedUser;
+};
+// Al volver la señal, una inspección envía decenas de fotos y cambios seguidos.
+const signedUserMaxRequests = Math.max(config.rateLimit.maxRequests, 2000);
 const limiter = rateLimit({
     windowMs: config.rateLimit.windowMs,
-    max: config.rateLimit.maxRequests,
+    max: (req) => signedUser(req) ? signedUserMaxRequests : config.rateLimit.maxRequests,
     skip: isHealth,
-    keyGenerator: (req) => {
-        const authHeader = req.headers.authorization;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-            try {
-                const payload = jwt.verify(authHeader.slice(7), config.jwt.secret, { algorithms: ['HS256'] });
-                if (typeof payload.userId === 'string') return `user:${payload.userId}`;
-            } catch {
-                // fall through to IP
-            }
-        }
-        return req.ip;
-    },
+    keyGenerator: (req) => signedUser(req) ? `user:${signedUser(req)}` : req.ip,
     message: {
         success: false,
         message: 'Demasiadas solicitudes, intenta de nuevo mas tarde'

@@ -107,8 +107,8 @@ export const MobileAreaCarousel = memo(({
 
                             <div className="mt-3 flex items-center justify-between gap-3 text-xs text-gray-500 dark:text-gray-400">
                                 <span>
-                                    {getEntitySyncState('area', selectedArea.id) === 'pending' && 'Pendiente de sincronizar'}
-                                    {getEntitySyncState('area', selectedArea.id) === 'failed' && 'Error al sincronizar'}
+                                    {getEntitySyncState('area', selectedArea.id) === 'pending' && 'Guardado en el celular'}
+                                    {getEntitySyncState('area', selectedArea.id) === 'failed' && 'Por revisar'}
                                     {getEntitySyncState('area', selectedArea.id) === 'synced' && 'Guardado'}
                                 </span>
                                 <span>{areaObservationCounts[selectedArea.id] || 0} observaciones</span>

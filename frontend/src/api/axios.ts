@@ -2,7 +2,7 @@ import axios, { type InternalAxiosRequestConfig } from 'axios';
 import { reportError } from '../utils/monitoring';
 import authService from '../services/auth.service';
 import { currentSession, isSessionCurrent } from '../auth/sessionIdentity';
-import { requestConnectionCheck } from '../services/connectivity';
+import { confirmServerReachable, requestConnectionCheck } from '../services/connectivity';
 import { publicApiUrl } from './runtimeUrl';
 
 type ApiErrorPayload = {
@@ -98,6 +98,7 @@ api.interceptors.request.use((options: SessionRequest) => {
 
 api.interceptors.response.use(
     (response) => {
+        confirmServerReachable();
         const { curielSession } = response.config as SessionRequest;
         if (curielSession !== undefined && !isSessionCurrent(curielSession)) throw stale();
         return response;

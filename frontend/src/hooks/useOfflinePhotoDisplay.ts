@@ -4,7 +4,7 @@ import { getOfflinePhotoPreviews, prepareOfflinePhotos, type OfflineSyncItem } f
 
 export function useOfflinePhotoDisplay(
     accountId: string, inspectionId: string | undefined, photos: InspectionPhoto[],
-    queue: OfflineSyncItem[], online: boolean, revision = 0,
+    queue: OfflineSyncItem[], online: boolean,
 ) {
     const scope = JSON.stringify([accountId, inspectionId])
     const [state, setState] = useState({ scope: '', urls: new Map<string, string>() })
@@ -34,7 +34,7 @@ export function useOfflinePhotoDisplay(
         }
         void load()
         return () => { controller.abort(); acquired.forEach(url => URL.revokeObjectURL(url)) }
-    }, [accountId, inspectionId, online, photos, queue, revision, scope])
+    }, [accountId, inspectionId, online, photos, queue, scope])
 
     return (photo: InspectionPhoto) => {
         const local = state.scope === scope ? state.urls.get(photo.id) : undefined

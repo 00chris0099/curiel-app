@@ -25,7 +25,7 @@ import { guardReportTextEdit } from '../utils/guardReportTextEdit';
 import { loadFieldExecution } from '../services/fieldExecution.service';
 import { saveFieldCapture } from '../services/fieldCapture.service';
 import { downloadPhotoCopy } from '../utils/unsavedPhotos';
-import syncService from '../services/sync.service';
+import syncService, { needsAttention } from '../services/sync.service';
 import { useAuthStore } from '../store/authStore';
 import type {
     ExecutionAreaStatus,
@@ -155,10 +155,12 @@ export const InspectionAreaDetail = () => {
     const {
         effectiveOnline: isOnline,
         pendingCount,
+        attentionCount,
+        cloudCount,
         isSyncing,
         lastSyncError,
-        serverConfirmed,
         syncNow,
+        syncSoon,
         refreshPendingCount,
     } = useOfflineSync(id, async () => {
         await loadExecution(true);
@@ -282,7 +284,7 @@ export const InspectionAreaDetail = () => {
             }
             await areaDraft.clearIfCurrent(draft);
             await loadExecution(true);
-            if (data) toast.success('Cambio guardado en este teléfono. Pendiente de confirmar.');
+            if (data) toast.success('Cambio guardado.');
         } catch (error) {
             toast.error(getApiErrorMessage(error, 'No se pudo guardar el área. Conserva el borrador e inténtalo de nuevo.'));
         } finally {
@@ -387,9 +389,7 @@ export const InspectionAreaDetail = () => {
             await loadExecution(true);
             await refreshPendingCount();
 
-            if (isOnline) {
-                await syncNow();
-            }
+            void syncSoon();
         } catch (error) {
             toast.error(getApiErrorMessage(error, 'Error al eliminar observación'));
         }
@@ -404,7 +404,7 @@ export const InspectionAreaDetail = () => {
                 expectedUpdatedAt: photo.id.startsWith('local-') ? undefined : photo.updatedAt });
             await loadExecution(true);
             await refreshPendingCount();
-            if (isOnline) void syncNow();
+            void syncSoon();
         } catch (error) {
             toast.error(getApiErrorMessage(error, 'Error al eliminar foto'));
         }
@@ -421,7 +421,7 @@ export const InspectionAreaDetail = () => {
             await addSyncQueueItem(accountId, { inspectionId: id, entityType: 'photo', action: 'update', targetId: photoId, data });
             await loadExecution(true);
             await refreshPendingCount();
-            if (isOnline) void syncNow();
+            void syncSoon();
         } catch (error) {
             toast.error(getApiErrorMessage(error, 'Error al marcar foto principal'));
         }
@@ -525,13 +525,12 @@ export const InspectionAreaDetail = () => {
 
             <ConnectionStatus
                 pendingCount={pendingCount}
-                onSyncNow={syncNow}
+                attentionCount={attentionCount}
+                cloudCount={cloudCount}
+                onRetry={syncNow}
                 isSyncing={isSyncing}
             />
-            {pendingCount > 0 ? <p role="status" className="text-sm">
-                {pendingCount} {pendingCount === 1 ? 'cambio guardado' : 'cambios guardados'} en este teléfono. Pendiente de confirmación del servidor.
-            </p> : serverConfirmed && <p role="status" className="text-sm">Cambios confirmados por el servidor.</p>}
-            {(lastSyncError || localWriteError || draftStatus.includes('error')) && (
+            {((lastSyncError && !attentionCount) || localWriteError || draftStatus.includes('error')) && (
                 <p role="alert" className="text-sm text-red-700 dark:text-red-300">
                     {localWriteError || lastSyncError || 'No se pudo guardar el borrador en este teléfono. Revisa el espacio antes de salir.'}
                 </p>
@@ -544,14 +543,14 @@ export const InspectionAreaDetail = () => {
                 : [areaDraft.value, observationDraft.value, photoDraft.value].some(Boolean) && !draftStatus.includes('error')
                 ? <p role="status" className="text-sm">Borrador guardado en este teléfono.</p> : null}
 
-            {queueItems.filter(item => item.syncStatus === 'failed').map(item => (
+            {queueItems.filter(needsAttention).map(item => (
                 <div key={item.id} className="rounded-lg border border-amber-300 p-3 text-sm dark:border-amber-700">
                     <p>{item.errorMessage || 'El cambio sigue pendiente en este teléfono.'}</p>
                     <PendingReportTextCorrection key={item.updatedAt} accountId={accountId} item={item} disabled={isSyncing}
                         onCorrected={() => {
                             void loadExecution(true);
                             void refreshPendingCount();
-                            if (isOnline) void syncNow();
+                            void syncSoon();
                         }} />
                     <OfflineConflictControl accountId={accountId} item={item} />
                     <div className="mt-2 flex flex-wrap gap-2">

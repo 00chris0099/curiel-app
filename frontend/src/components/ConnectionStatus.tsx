@@ -2,60 +2,49 @@ import { useOnlineStatus } from '../hooks/useOnlineStatus';
 
 interface ConnectionStatusProps {
     pendingCount?: number;
-    onSyncNow?: () => void;
+    attentionCount?: number;
+    cloudCount?: number;
+    onRetry?: () => void;
     isSyncing?: boolean;
-    showSyncButton?: boolean;
-    variant?: 'page' | 'navbar';
 }
 
-const ConnectionStatus = ({ pendingCount, onSyncNow, isSyncing }: ConnectionStatusProps) => {
-    const { connectivity, isOnline, toggleManualOnline, effectiveOnline } = useOnlineStatus();
-    const hint = connectivity === 'checking' ? 'Comprobando conexión con el servidor.'
-        : connectivity === 'unreachable' ? 'El servidor no responde. Los cambios se guardan en este teléfono.'
-        : connectivity === 'no-link' ? 'Sin conexión. Espera a que vuelva la señal.'
-        : effectiveOnline ? 'Conectado al servidor' : 'Modo sin conexión activado manualmente';
+const tones = {
+    ok: 'bg-emerald-500',
+    busy: 'bg-sky-500 animate-pulse motion-reduce:animate-none',
+    wait: 'bg-amber-500',
+    problem: 'bg-red-500',
+};
+
+const count = (value: number, one: string, many: string) => `${value} ${value === 1 ? one : many}`;
+
+function describe(connectivity: string, pending: number, attention: number, cloud: number): { tone: keyof typeof tones; text: string; hint: string } {
+    if (connectivity === 'no-link' || connectivity === 'unreachable') {
+        return { tone: 'wait', text: pending ? `Sin conexión · ${pending} en el celular` : 'Sin conexión',
+            hint: 'Puedes seguir trabajando. Todo se guarda en este celular y se envía solo cuando vuelva la señal.' };
+    }
+    if (attention) return { tone: 'problem', text: `${attention} por revisar`, hint: 'Este cambio necesita tu decisión. Sigue guardado en este celular.' };
+    if (connectivity === 'checking') return { tone: 'busy', text: 'Conectando…', hint: 'Comprobando la conexión con el servidor.' };
+    if (pending > cloud) return { tone: 'busy', text: `Guardando ${pending}…`, hint: 'Se está enviando solo. No tienes que hacer nada.' };
+    if (cloud) return { tone: 'wait', text: `${count(cloud, 'foto', 'fotos')} en el celular`,
+        hint: 'La nube de fotos todavía no responde. Las fotos están guardadas en este celular y se enviarán solas.' };
+    return { tone: 'ok', text: 'Todo guardado', hint: 'Conectado. Todo está guardado en el servidor.' };
+}
+
+const ConnectionStatus = ({ pendingCount, attentionCount = 0, cloudCount = 0, onRetry, isSyncing }: ConnectionStatusProps) => {
+    const { connectivity, effectiveOnline } = useOnlineStatus();
+    const status = describe(connectivity, pendingCount ?? 0, attentionCount, cloudCount);
+    // The top bar only knows about the connection, not about each inspection's changes.
+    const text = pendingCount === undefined && status.tone === 'ok' ? 'En línea' : status.text;
 
     return (
-        <div className="flex items-center gap-2">
-            <button
-                type="button"
-                onClick={toggleManualOnline}
-                disabled={!isOnline}
-                title={hint}
-                className={`relative inline-flex h-5 w-9 flex-shrink-0 items-center rounded-full transition-colors duration-200 focus:outline-none focus:ring-2 focus:ring-offset-2 disabled:cursor-not-allowed ${
-                    effectiveOnline
-                        ? 'bg-emerald-500 focus:ring-emerald-400'
-                        : 'bg-gray-300 dark:bg-gray-600 focus:ring-gray-400'
-                }`}
-                role="switch"
-                aria-checked={effectiveOnline}
-                aria-label="Modo online/offline"
-                aria-description={hint}
-            >
-                <span
-                    className={`inline-block h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 ${
-                        effectiveOnline ? 'translate-x-[18px]' : 'translate-x-[3px]'
-                    }`}
-                />
-            </button>
-            {(pendingCount ?? 0) > 0 && onSyncNow && (
-                <button
-                    type="button"
-                    onClick={onSyncNow}
-                    disabled={isSyncing || !effectiveOnline}
-                    className="flex items-center gap-1 rounded-lg bg-amber-100 px-2 py-1 text-[10px] font-semibold text-amber-700 transition-colors hover:bg-amber-200 disabled:opacity-50 dark:bg-amber-900/30 dark:text-amber-300 dark:hover:bg-amber-900/50"
-                >
-                    {isSyncing ? (
-                        <svg className="h-3 w-3 animate-spin" viewBox="0 0 24 24" fill="none">
-                            <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" />
-                            <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z" />
-                        </svg>
-                    ) : (
-                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5">
-                            <path d="M21 2v6h-6M3 12a9 9 0 0 1 15-6.7L21 8M3 22v-6h6M21 12a9 9 0 0 1-15 6.7L3 16" />
-                        </svg>
-                    )}
-                    Sincronizar
+        <div className="flex min-w-0 items-center gap-2">
+            <span role="status" title={status.hint} className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-gray-700 dark:text-gray-200">
+                <span aria-hidden="true" className={`h-2 w-2 shrink-0 rounded-full ${tones[status.tone]}`} />
+                <span className="truncate">{text}</span>
+            </span>
+            {attentionCount > 0 && effectiveOnline && onRetry && (
+                <button type="button" onClick={onRetry} disabled={isSyncing} className="btn btn-secondary min-h-9 px-2 py-1 text-xs">
+                    {isSyncing ? 'Enviando…' : 'Reintentar'}
                 </button>
             )}
         </div>

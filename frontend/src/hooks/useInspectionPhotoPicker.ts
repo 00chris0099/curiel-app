@@ -1,6 +1,7 @@
 import { useRef, useState, type ChangeEvent, type MouseEvent } from 'react';
-import { keepOfflineCapture } from '../services/phoneCopy.service';
+import { keepPhoneCopy } from '../services/phoneCopy.service';
 import { photoGalleryAccept } from '../utils/inspectionPhotoInput';
+import { markPhoneCopy } from '../utils/photoArchive';
 import { clearPhoneCapture, confirmPhoneFileReceived, readPhoneCapture, startPhoneCapture } from '../utils/phoneCaptureRecovery';
 
 const interruptedMessage = 'La última toma no se confirmó: la cámara no devolvió el archivo a CURIEL. Si quedó en el teléfono, adjúntala desde Galería.';
@@ -80,13 +81,16 @@ export function useInspectionPhotoPicker({ accountId, scope, canPick, onPhoto, r
         if (native && id) confirmPhoneFileReceived(accountId, id);
         writing.current = true;
         setReceiving(true);
+        // First of all, outside the app: it must survive even if saving inside the app fails.
+        // A copy that fails is offered again on the inspection screen.
+        if (native) void keepPhoneCopy(accountId, file).catch(() => undefined);
         try {
             // Keep the system picker selection until IndexedDB confirms the original.
             if (await onPhoto(file, native ? 'camera' : 'gallery')) {
                 input.value = '';
                 clearAttempt(id);
-                // A gallery file is already on the phone. A copy that fails is offered again on the inspection screen.
-                if (native) void keepOfflineCapture(accountId, file).catch(() => undefined);
+                // It is already in the phone's gallery: no second copy, and no reminder about it.
+                if (!native) void markPhoneCopy(accountId, file).catch(() => undefined);
             } else {
                 setNotice({ key, message: 'La foto no se guardó en este teléfono. Revisa el borrador o adjúntala desde Galería.' });
             }

@@ -14,6 +14,9 @@ function Picker({ onPhoto, canPick = true }: { onPhoto: (file: File, source: 'ca
     </>;
 }
 
+const copy = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('../services/phoneCopy.service', () => ({ keepPhoneCopy: copy }));
+
 const cameraInput = () => screen.getByLabelText<HTMLInputElement>('Cámara del teléfono');
 const openCamera = () => fireEvent.click(cameraInput());
 const editorPath = '/inspections/123/execute?modulo=observaciones&ambiente=sala&editor=1';
@@ -97,6 +100,20 @@ it('entrega el archivo original una sola vez durante la escritura y permite la s
     fireEvent.change(cameraInput(), { target: { files: [file] } });
     await waitFor(() => expect(cameraInput()).toBeEnabled());
     expect(onPhoto).toHaveBeenCalledTimes(2);
+});
+
+it('copia la foto en el celular antes de guardarla en la app, aunque ese guardado falle; Galería no se duplica', async () => {
+    const onPhoto = vi.fn(async () => { expect(copy).toHaveBeenCalled(); throw new Error('sin espacio'); });
+    render(<Picker onPhoto={onPhoto} />);
+    copy.mockClear();
+    const file = new File(['foto'], 'captura.jpg');
+    openCamera();
+    fireEvent.change(cameraInput(), { target: { files: [file] } });
+    await waitFor(() => expect(cameraInput()).toBeEnabled());
+    expect(copy).toHaveBeenCalledExactlyOnceWith('qa-account', file);
+    fireEvent.change(screen.getByLabelText('Selector de galería'), { target: { files: [file] } });
+    await waitFor(() => expect(onPhoto).toHaveBeenCalledTimes(2));
+    expect(copy).toHaveBeenCalledOnce();
 });
 
 it('distingue una foto recibida pero no confirmada de una cámara sin retorno', async () => {

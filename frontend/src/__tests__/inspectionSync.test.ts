@@ -39,7 +39,7 @@ vi.mock('../utils/offlineDb', () => ({
         item.entityType === 'completion' || (item.entityType === 'status' && item.data.status === 'lista_revision'),
 }))
 
-import syncService, { pendingReportTextFields } from '../services/sync.service'
+import syncService, { needsAttention, pendingReportTextFields, waitsForCloud } from '../services/sync.service'
 
 const item = (id: string, payload: OfflineSyncItemPayload): OfflineSyncItem => ({
     ...payload,
@@ -303,6 +303,26 @@ describe('sincronización de inspecciones', () => {
         expect(api.updateExecutionSummary).not.toHaveBeenCalled();
         expect(queue.map(entry => entry.id)).toEqual(['invalid']);
     });
+
+    it('sin nube de fotos envía lo demás, no insiste con cada foto y las manda solas cuando vuelve', async () => {
+        const cloudError = Object.assign(new Error('Faltan variables'), {
+            isAxiosError: true, response: { status: 500, data: { error: { code: 'CLOUDINARY_CONFIG_ERROR' } } },
+        })
+        api.createExecutionPhoto.mockRejectedValueOnce(cloudError)
+        queue = [cover, { ...cover, id: 'second', clientId: 'local-second' } as OfflineSyncItem,
+            item('notes', { entityType: 'summary', action: 'upsert', data: { metricNotes: 'Texto' } })]
+        await syncService.syncPendingInspectionChanges(activeAccount, 'inspection', true, true)
+        expect(api.updateExecutionSummary).toHaveBeenCalledOnce()
+        expect(api.createExecutionPhoto).toHaveBeenCalledOnce()
+        expect(queue.map(entry => entry.id)).toEqual(['cover', 'second'])
+        expect(waitsForCloud(queue[0])).toBe(true)
+        expect(queue.some(needsAttention)).toBe(false)
+        await syncService.syncPendingInspectionChanges(activeAccount, 'inspection', true, true)
+        expect(api.createExecutionPhoto).toHaveBeenCalledOnce()
+        queue = queue.map(entry => ({ ...entry, nextRetryAt: entry.nextRetryAt && Date.now() - 1 }) as OfflineSyncItem)
+        await syncService.syncPendingInspectionChanges(activeAccount, 'inspection', true, true)
+        expect(queue).toEqual([])
+    })
 
     it('conserva cambios antiguos sin base y solo los envía después de comparar con el servidor', async () => {
         queue = [item('old-change', { entityType: 'area', action: 'update', targetId: 'area-server', data: { notes: 'Texto local' } })]

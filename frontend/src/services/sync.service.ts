@@ -42,6 +42,16 @@ const resolveId = async (accountId: string, id?: string) => {
 export const needsOfflineReview = (item: OfflineSyncItem) =>
     item.errorCode === 'EXECUTION_EDIT_CONFLICT' || item.errorCode === 'OFFLINE_REVIEW_REQUIRED'
 
+// The photo is safe on the phone; only the image storage is missing or not answering.
+export const waitsForCloud = (item: OfflineSyncItem) => item.syncStatus === 'failed' && item.entityType === 'photo'
+    && Boolean(item.nextRetryAt) && isCloudCode(item.errorCode)
+
+// Everything else that fails is retried alone. The person is only asked when a retry will not solve it.
+export const needsAttention = (item: OfflineSyncItem) => item.syncStatus === 'failed' && !waitsForCloud(item)
+    && (!item.nextRetryAt || (item.attempts ?? 0) >= 6)
+
+const isCloudCode = (code?: unknown) => typeof code === 'string' && (code.startsWith('CLOUDINARY_') || code === 'PHOTO_UPLOAD_UNCONFIRMED')
+
 export function pendingReportTextFields(item: OfflineSyncItem) {
     if (item.errorCode !== reportTextErrorCode || !('data' in item)) return []
     const keys: readonly ReportTextField[] = item.entityType === 'observation' ? ['description', 'recommendation']
@@ -270,6 +280,7 @@ async function runSync(accountId: string, assertActive: () => void, inspectionId
     const results: SyncResult[] = []
     const deferred = new Set<string>()
     const pausedInspections = new Set<string>()
+    let cloudDown = false
     for (;;) {
         assertActive()
         if (!syncTransportAvailable()) return results
@@ -278,6 +289,7 @@ async function runSync(accountId: string, assertActive: () => void, inspectionId
         let progressed = false
         const ordered = queue.sort((left, right) => rank(left) - rank(right))
         const waiting: OfflineSyncItem[] = []
+        const cloudPaused = automatic && !retryAfterReconnect && queue.some(item => waitsForCloud(item) && item.nextRetryAt! > Date.now())
         for (const item of ordered) {
             if (!syncTransportAvailable()) return results
             if (pausedInspections.has(item.inspectionId) || deferred.has(item.id) || waiting.some(prior => linkedTo(item, prior))
@@ -286,7 +298,8 @@ async function runSync(accountId: string, assertActive: () => void, inspectionId
                 waiting.push(item)
                 continue
             }
-            if (needsOfflineReview(item) || (item.errorCode === reportTextErrorCode && pendingReportTextFields(item).length > 0)
+            if (((cloudPaused || cloudDown) && item.entityType === 'photo' && item.action === 'create')
+                || needsOfflineReview(item) || (item.errorCode === reportTextErrorCode && pendingReportTextFields(item).length > 0)
                 || (automatic && item.syncStatus === 'failed' && (!item.nextRetryAt || (!retryAfterReconnect && item.nextRetryAt > Date.now())))) {
                 waiting.push(item)
                 continue
@@ -333,16 +346,19 @@ async function runSync(accountId: string, assertActive: () => void, inspectionId
                 const code = error instanceof OfflineReviewRequired ? error.code
                     : error instanceof OriginalNotConfirmed ? 'PHOTO_ORIGINAL_NOT_CONFIRMED'
                     : axios.isAxiosError(error) ? error.response?.data?.error?.code : undefined
+                const cloud = item.entityType === 'photo' && isCloudCode(code) && transient
                 const attempts = (item.attempts ?? 0) + 1
                 await updateSyncQueueItem(accountId, item.id, {
                     syncStatus: 'failed', errorMessage: message, errorCode: typeof code === 'string' ? code : null,
                     textLimitFields: code === reportTextErrorCode && axios.isAxiosError(error)
                         ? extractTextLimitFields(error.response?.data?.error?.details) : undefined,
-                    attempts, nextRetryAt: transient ? Date.now() + Math.min(120_000, 2000 * 2 ** Math.min(attempts, 6)) : undefined,
+                    attempts, nextRetryAt: transient ? Date.now() + Math.min(cloud ? 600_000 : 120_000, 2000 * 2 ** Math.min(attempts, 9)) : undefined,
                 })
                 waiting.push(item)
                 deferred.add(item.id)
-                if (transient || status === 401 || status === 403) pausedInspections.add(item.inspectionId)
+                // Without image storage, areas, measurements and notes must still reach the server.
+                if (cloud) cloudDown = true
+                else if (transient || status === 401 || status === 403) pausedInspections.add(item.inspectionId)
                 results.push({ id: item.id, success: false, message })
             }
         }

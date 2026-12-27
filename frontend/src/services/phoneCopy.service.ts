@@ -1,4 +1,3 @@
-import { getConnectionSnapshot } from './connectivity'
 import { markPhoneCopy } from '../utils/photoArchive'
 import { downloadPhotoCopy } from '../utils/unsavedPhotos'
 
@@ -17,10 +16,36 @@ export async function savePhoneCopy(accountId: string, file: File) {
     await markPhoneCopy(accountId, file)
 }
 
-// With a connection the photo goes to the cloud. Without one, leave a copy outside the app as well.
-export async function keepOfflineCapture(accountId: string, file: File) {
-    const { connectivity, manualOnlineEnabled } = getConnectionSnapshot()
-    if (connectivity === 'reachable' && manualOnlineEnabled) return false
+// iPhone opens a dialog for every download, so there the person saves the copies together.
+export const asksForEachCopy = () => /iPad|iPhone|iPod/.test(navigator.userAgent)
+    || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)
+
+// Every photo taken leaves a copy outside the app, with or without a connection:
+// it stays on the phone even if the app stops working or its data is erased.
+export async function keepPhoneCopy(accountId: string, file: File) {
+    if (asksForEachCopy()) return false
+    if (!navigator.maxTouchPoints) {
+        // On a computer the camera button opens files that are already on the disk.
+        await markPhoneCopy(accountId, file)
+        return false
+    }
     await savePhoneCopy(accountId, file)
     return true
+}
+
+const pause = () => new Promise(resolve => setTimeout(resolve, 500))
+
+export async function savePhoneCopies(accountId: string, files: File[]) {
+    if (asksForEachCopy()) {
+        const named = files.map(file => new File([file], phoneCopyName(file), { type: file.type || 'image/jpeg', lastModified: file.lastModified }))
+        if (navigator.canShare?.({ files: named })) {
+            await navigator.share({ files: named })
+            for (const file of files) await markPhoneCopy(accountId, file)
+            return
+        }
+    }
+    for (const file of files) {
+        await savePhoneCopy(accountId, file)
+        await pause()
+    }
 }

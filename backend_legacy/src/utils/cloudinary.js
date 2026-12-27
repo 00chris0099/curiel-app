@@ -46,9 +46,9 @@ const toCloudinaryUploadError = (error) => {
 
     return new AppError(
         error?.message || 'Error al subir imagen a Cloudinary',
-        error?.http_code || 500,
-        'CLOUDINARY_UPLOAD_ERROR',
-        error
+        // Un 401 del almacenamiento es de su clave, no de la sesión de la persona: no debe cerrarla.
+        error?.http_code === 400 ? 400 : 503,
+        'CLOUDINARY_UPLOAD_ERROR'
     );
 };
 

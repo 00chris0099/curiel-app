@@ -227,7 +227,7 @@ export const ModuleAreas = memo(({
                         {rooms.map((area) => {
                             const row = rows[area.id] ?? rowFor(area);
                             const syncState = getEntitySyncState('area', area.id);
-                            const detail = [syncState === 'pending' && 'Pendiente sync', syncState === 'failed' && 'Error sync',
+                            const detail = [syncState === 'pending' && 'En el celular', syncState === 'failed' && 'Por revisar',
                                 !historical && !countsTowardArea(area) && 'Fuera del área declarada'].filter(Boolean).join(' · ');
                             return editing ? (
                                 <li key={area.id} className="px-3 py-1.5">

@@ -103,8 +103,8 @@ export const DesktopAreaSidebar = memo(({
                                 <span>{areaObservationCounts[area.id] || 0} obs.</span>
                             </div>
                             <p className="mt-2 text-xs text-gray-500 dark:text-gray-400">
-                                {getEntitySyncState('area', area.id) === 'pending' && 'Pendiente de sincronizar'}
-                                {getEntitySyncState('area', area.id) === 'failed' && 'Error al sincronizar'}
+                                {getEntitySyncState('area', area.id) === 'pending' && 'Guardado en el celular'}
+                                {getEntitySyncState('area', area.id) === 'failed' && 'Por revisar'}
                                 {getEntitySyncState('area', area.id) === 'synced' && 'Guardado'}
                             </p>
                         </button>
