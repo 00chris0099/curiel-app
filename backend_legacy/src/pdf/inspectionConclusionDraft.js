@@ -7,12 +7,6 @@ const categories = Object.freeze({
 });
 const priorityLabels = ['Prioritario', 'A corregir', 'Detalles menores'];
 const priorities = { critica: 0, alta: 0, media: 1, leve: 2 };
-const tags = {
-    humedad: /humedad|filtraci|goter|moho/i, fisura: /fisura|grieta|rajadur/i,
-    acabado: /pintura|sellad|fragua|mancha|acabado/i, drenaje: /drenaj|sumider|desag|rebos/i,
-    electricidad: /tomacorr|voltaje|circuit|interrupt|eléctri/i, operacion: /funciona|operación|enciende|abre|cierra/i,
-    seguridad: /riesgo|seguridad|protección/i, ajuste: /ajuste|nivel|alineaci|desnivel/i,
-};
 const fieldSelection = { id: true, areaId: true, type: true, severity: true, status: true, title: true, description: true, recommendation: true };
 const text = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
 const categoryOf = item => Object.hasOwn(categories, item.type) ? item.type : 'otro';
@@ -69,30 +63,31 @@ function generalConclusion(buckets) {
     return `Según lo observado durante la inspección: ${lines.join(' ')}`;
 }
 
-function safeProviderInput(evidence) {
-    return evidence.buckets.filter(bucket => bucket.candidates.length > 1).map(bucket => ({
-        especialidad: categories[bucket.category], prioridad: priorityLabels[bucket.priority],
-        opciones: bucket.candidates.map(candidate => ({
-            ref: candidate.alias,
-            etiquetas: Object.entries(tags).filter(([, pattern]) => pattern.test(candidate.fact)).map(([label]) => label),
-            tiene_recomendacion_registrada: Boolean(candidate.action),
-        })),
+// The provider receives only the technical findings. Names, addresses, emails and phones recorded in the inspection are masked.
+function safeProviderInput(evidence, privateValues = []) {
+    const words = [...new Set(privateValues.flatMap(value => text(value).split(/[^\p{L}\p{N}]+/u)).filter(word => word.length > 2))];
+    const pattern = words.length ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${words.join('|')})(?![\\p{L}\\p{N}])`, 'giu') : null;
+    const mask = value => {
+        const clean = value.replace(/\S+@\S+/gu, '[dato]').replace(/\+?\d(?:[\s().-]*\d){6,}/gu, '[dato]');
+        return pattern ? clean.replace(pattern, '[dato]') : clean;
+    };
+    return evidence.buckets.map(bucket => ({
+        sistema: categories[bucket.category], prioridad: priorityLabels[bucket.priority],
+        observaciones: bucket.candidates.map(candidate => mask(candidate.fact)),
     }));
 }
 
-function parseProviderSelection(content, evidence) {
+// A written conclusion is only accepted when it stays short and adds no figures or recommendations.
+function parseProviderConclusion(content, projection) {
     if (typeof content !== 'string' || content.length > 2500) return null;
-    const raw = content.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/iu, '$1');
-    let aliases;
-    try { aliases = JSON.parse(raw); } catch { aliases = /^H\d{1,3}$/u.test(raw) ? [raw] : null; }
-    if (!Array.isArray(aliases) || !aliases.length || new Set(aliases).size !== aliases.length) return null;
-    const selected = new Map();
-    for (const alias of aliases) {
-        const bucket = evidence.buckets.find(group => group.candidates.length > 1 && group.candidates.some(item => item.alias === alias));
-        if (!bucket || selected.has(bucket)) return null;
-        selected.set(bucket, bucket.candidates.find(item => item.alias === alias).id);
-    }
-    return [...selected.values()];
+    let written;
+    try { written = JSON.parse(content.trim().replace(/^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/iu, '$1'))?.conclusion; } catch { return null; }
+    if (typeof written !== 'string') return null;
+    const conclusion = text(written);
+    if (conclusion.length < 40 || conclusion.length > 700 || !/[.!]$/u.test(conclusion)) return null;
+    if (/https?:|www\.|[<>[\]{}]|recom(?:ie|e)nd/iu.test(conclusion)) return null;
+    const known = new Set(JSON.stringify(projection).match(/\d+/gu) ?? []);
+    return (conclusion.match(/\d+/gu) ?? []).every(number => known.has(number)) ? conclusion : null;
 }
 
 function conclusionHighlights(evidence, selection) {
@@ -103,5 +98,5 @@ function conclusionHighlights(evidence, selection) {
     });
 }
 
-module.exports = { categories, fieldSelection, buildConclusionEvidence, safeProviderInput, parseProviderSelection, conclusionHighlights,
+module.exports = { categories, fieldSelection, buildConclusionEvidence, safeProviderInput, parseProviderConclusion, conclusionHighlights,
     isComputedMetricObservation };

@@ -540,16 +540,13 @@ describe('Inspection Execution Endpoints', () => {
             .expect(({ body }) => expect(body.data.summary.generalConclusion).toBe(legacyConclusion));
     });
 
-    it('prepara una conclusión una vez, no la publica sin revisión y conserva el PDF si la IA falla', async () => {
+    it('redacta con IA la conclusión que nadie escribió, respeta la revisada y conserva el PDF si la IA falla', async () => {
         const db = prisma.inspecciones;
         const old = { ...config.conclusions };
         Object.assign(config.conclusions, { openRouterEnabled: true, openRouterKey: 'sk-or-clave-ficticia' });
-        const fetcher = jest.spyOn(global, 'fetch').mockImplementation(async (_url, { body }) => {
-            const buckets = JSON.parse(JSON.parse(body).messages[1].content);
-            const ref = buckets[0].opciones.find(item => item.etiquetas.includes('drenaje')).ref;
-            return { ok: true, json: async () => ({ usage: { cost: 0 },
-                choices: [{ finish_reason: 'stop', message: { content: JSON.stringify([ref]) } }] }) };
-        });
+        const written = 'El inmueble tiene correcciones pendientes en las instalaciones sanitarias, porque el drenaje no opera.';
+        const fetcher = jest.spyOn(global, 'fetch').mockImplementation(async () => ({ ok: true, json: async () => ({ usage: { cost: 0 },
+            choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({ conclusion: written }) } }] }) }));
         const inspection = await db.inspection.create({ data: {
             projectName: 'Prueba privada', clientName: 'Cliente confidencial', address: 'Domicilio confidencial',
             inspectionType: 'general', status: 'en_proceso', scheduledDate: new Date(), inspectorId: testInspectorId,
@@ -584,8 +581,10 @@ describe('Inspection Execution Endpoints', () => {
             expect(fetcher.mock.calls[0][1].body).not.toContain('confidencial');
             const draft = (await request(app).get(endpoint).set('Authorization', auth).expect(200)).body.data;
             expect(draft).toMatchObject({ status: 'ready', source: 'ai', reviewed: false,
-                highlights: [expect.objectContaining({ fact: 'El drenaje no opera. Cliente confidencial.' })] });
-            expect((await snapshot()).version).toBe(before.version);
+                suggestedConclusion: written, currentConclusion: written });
+            const automatic = await snapshot();
+            expect(automatic.version).not.toBe(before.version);
+            expect(automatic.report.summary.generalConclusion).toBe(written);
             const reviewed = { revision: draft.revision, generalConclusion: 'El revisor confirma que el drenaje requiere corrección.' };
             await request(app).put(endpoint).set('Authorization', auth).send(reviewed).expect(403);
             await request(app).put(endpoint).set('Authorization', admin).send(reviewed).expect(200)

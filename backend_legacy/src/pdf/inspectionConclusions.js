@@ -26,9 +26,10 @@ function buildInspectionConclusions(sections, summary, evidence, highlights = []
             counts[levels[key][1]]++;
             if (key === 'informativa') continue;
             const group = Object.hasOwn(categories, obs.type) ? categories[obs.type] : categories.otro;
-            if (!groups.has(group)) groups.set(group, { name: group, rank, references: [] });
+            if (!groups.has(group)) groups.set(group, { name: group, rank, references: [], items: [] });
             const item = groups.get(group);
             item.rank = Math.min(item.rank, rank);
+            item.items.push({ rank, area: section.title, text: String(obs.description ?? '').trim() || String(obs.title ?? '').trim() });
             item.references.push({ target: entry.id, label: entry.label });
         }
         counts.info_ += section.areaPhotos.length + (section.mainPhoto ? 1 : 0);

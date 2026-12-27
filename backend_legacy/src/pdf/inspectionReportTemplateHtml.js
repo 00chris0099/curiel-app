@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { copyLabel, copySourceNote } = require('./reportReissueLabel');
-const { paginateFindingDetails, conclusionPages, wrappedParts } = require('./inspectionEvidenceLayout');
+const { paginateFindingDetails, conclusionPages } = require('./inspectionEvidenceLayout');
 const { highlightText } = require('./inspectionConclusions');
 const tudepacheck = require('./tudepacheckLayout');
 
@@ -242,28 +242,26 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
         prose('continuation', title, 'Detalle de los hallazgos', extra.join('\n\n'));
     }
 
-    if (model.conclusions) {
+    if (isTuDepaCheck) {
+        tudepacheck.buildConclusionSheets(model.conclusions, e).forEach(content => page('closing-v3', tagline, content));
+        page('signatures-v3', tagline, `<h2>Informe de inspección</h2><h3>Información general</h3>${details(briefInfo)}
+            ${reissue ? `<p class="copy-notice">${e(copySourceNote(reissue))}</p>` : `<div class="signature-single"><h3>Informe realizado e inspeccionado por</h3>
+            <div class="ph">${adminSignature?.url ? image(adminSignature.url, 'Firma', null, 480) : ''}</div><div class="signature-line"></div></div>`}`);
+    } else if (model.conclusions) {
         const { status, counts: totals, groups, limitation, conclusion, complementary } = model.conclusions;
         const badge = ([label, css]) => `<span class="bg ${css}">${e(label)}</span>`;
         const distribution = [['Grave', 'grave'], ['Media', 'media'], ['Baja', 'baja'], ['Informativa', 'info_']]
             .map(([label, key]) => `<span>${badge([label, key])} ${totals[key]}</span>`).join('');
         const overview = `<div class="conclusions-overview"><h3>Estado del inmueble ${badge(status)}</h3>
             <div class="sum"><strong>Observaciones:</strong>${distribution}</div>
-            ${isTuDepaCheck ? '' : groups.map(group => `<div class="conclusions-group"><strong>${e(group.name)}</strong>${badge(group.status)}
+            ${groups.map(group => `<div class="conclusions-group"><strong>${e(group.name)}</strong>${badge(group.status)}
                 <small>${group.references.slice(0, 3).map(ref => `<a href="#${e(ref.target)}">${e(ref.label)}</a>`).join(', ')}
                     ${group.references.length > 3 ? ` · ${group.references.length - 3} más en Observaciones` : ''}</small></div>`).join('')}</div>`;
-        const synthesis = isTuDepaCheck ? [] : groups.flatMap(group => group.highlights.length
+        const synthesis = groups.flatMap(group => group.highlights.length
             ? [`${group.name}\n${group.highlights.map(highlightText).join('\n')}`] : []);
-        const parts = conclusionPages([limitation, ...synthesis, `Conclusión general: ${conclusion}`, ...complementary], isTuDepaCheck ? 0 : groups.length);
-        // One signature closes the report, below the conclusions whenever it fits.
-        const signature = isTuDepaCheck && !reissue && adminSignature?.url ? `<div class="signature-single"><h3>Informe realizado e inspeccionado por</h3>
-            ${photo(adminSignature, 'Firma', 480)}</div>` : '';
-        const signatureFits = wrappedParts(parts.at(-1), 48.5).length <= (parts.length > 1 ? 28 : 20);
+        const parts = conclusionPages([limitation, ...synthesis, `Conclusión general: ${conclusion}`, ...complementary], groups.length);
         parts.forEach((part, index) => page('closing-v3', tagline, `<h2>Conclusiones${index ? ' (continuación)' : ''}</h2>
-            ${index ? '' : overview}<p class="prose">${e(part)}</p>${signatureFits && index === parts.length - 1 ? signature : ''}`));
-        if (isTuDepaCheck) {
-            if (signature && !signatureFits) page('signatures-v3', tagline, signature);
-        } else {
+            ${index ? '' : overview}<p class="prose">${e(part)}</p>`));
         const signatureImages = [[inspectorSignature?.signatureUrl, 'Firma del inspector'], [adminSignature?.url, 'Firma del administrador']]
             .filter(([url]) => url);
         page('signatures-v3', tagline, `<h2>Informe de inspección</h2><h3>Información general</h3>
@@ -271,7 +269,6 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
             ${reissue ? `<p class="copy-notice">${e(copySourceNote(reissue))}</p>`
                 : signatureImages.length ? `<h3>Informe realizado e inspeccionado por</h3><div class="signatures-images">
                 ${signatureImages.map(([url, label]) => photo({ url }, label, 480)).join('')}</div>` : ''}`);
-        }
     } else {
     const totals = [['Grave', 'grave'], ['Media', 'media'], ['Baja', 'baja'], ['Informativa', 'info_']]
         .map(([label, key]) => `<span><span class="bg ${key}">${label}</span> ${counts[key]}</span>`).join('');

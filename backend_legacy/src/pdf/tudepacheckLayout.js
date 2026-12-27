@@ -36,14 +36,32 @@ h2 { font-size:18px; letter-spacing:0; }
 .metric-plan { position:relative; min-height:360px; border-radius:6px; background:#eef1f6; overflow:hidden; }
 .metric-plan .ph,.metric-plan img { position:absolute; inset:0; width:100%; height:100%; }
 .metric-plan .missing { height:100%; font-size:15px; }
-.hero .principal-v3 .ph { height:auto; }
-.hero .principal-v3 .ph img { display:block; width:auto; height:auto; max-width:100%; max-height:725px; margin:0 auto; }
+.cover-image .ph { width:285px; height:380px; margin:0 auto; }
+.cover-image .ph img { width:100%; height:100%; max-height:none; object-fit:cover; }
+.hero .principal-v3 .ph { width:540px; height:720px; margin:0 auto; }
+.hero .principal-v3 .ph img { display:block; width:100%; height:100%; max-height:none; object-fit:cover; }
 .gallery .grid { height:auto; grid-template-rows:none; grid-auto-rows:auto; align-content:start; row-gap:22px; }
 .gallery .ob { height:auto; }
-.gallery .ob .ph { height:auto; }
-.gallery .ob .ph img { display:block; width:100%; height:auto; max-height:310px; object-fit:contain; }
+.gallery .ob .ph { height:auto; aspect-ratio:3 / 4; }
+.gallery .ob .ph img { display:block; width:100%; height:100%; object-fit:cover; }
 .metric-text { margin-top:22px; font-size:15px; line-height:1.7; white-space:pre-wrap; }
-.signature-single { width:75mm; margin:12mm auto 0; text-align:center; }
+.state { border:1px solid var(--line); background:#f2f4f8; padding:13px; margin-bottom:18px; }
+.state .row { display:flex; justify-content:space-between; align-items:center; font:700 15px Archivo, "Liberation Sans", Arial, sans-serif; color:var(--dark); }
+.state .bg,.sys .bg { font-size:10px; padding:3px 8px; margin:0; text-transform:uppercase; }
+.state .cnt { display:grid; grid-template-columns:repeat(4,1fr); gap:8px; margin:12px 0; }
+.state .cnt div { background:#fff; border:1px solid var(--line); border-top:4px solid; text-align:center; padding:6px; }
+.state .cnt strong { display:block; font-size:20px; line-height:1.2; color:var(--dark); }
+.state .cnt small { font-size:10px; color:var(--mut); text-transform:uppercase; }
+.state p { font-size:11px; line-height:15px; color:var(--mut); }
+.sys { width:100%; border-collapse:collapse; margin-bottom:18px; font-size:12px; line-height:17px; }
+.sys th { background:var(--dark); color:#fff; text-align:left; padding:7px 11px; font-size:13px; }
+.sys th .bg { float:right; }
+.sys td { border:1px solid var(--line); padding:6px 11px; vertical-align:top; }
+.sys td.ty { width:120px; font-weight:700; color:var(--dark); background:#f2f4f8; }
+.general { border:1px solid var(--line); border-left:4px solid var(--gold); background:#f2f4f8; padding:11px 15px; font-size:13px; line-height:19px; white-space:pre-wrap; }
+.signatures-v3 h2 { text-align:center; margin-bottom:24px; }
+.signature-single { width:75mm; margin:20mm auto 0; text-align:center; }
+.signature-line { border-top:1px solid var(--dark); }
 .signature-single .ph { height:32mm; }
 .signature-single img { width:100%; height:100%; object-fit:contain; }
 `;
@@ -95,4 +113,54 @@ function buildMetricSheets(rows, { note, planPhoto, totalArea }, { e, photo, for
     ];
 }
 
-module.exports = { TAGLINE, TUDEPACHECK_LOGO, styles, footer, buildMetricSheets };
+const PRIORITY = ['Prioritario', 'Prioritario', 'A corregir', 'Detalle menor'];
+const SHEET_HEIGHT = 860;
+
+// Follows the template: status, counts, one table per system and the general conclusion.
+function buildConclusionSheets({ status, counts, groups, limitation, conclusion }, e) {
+    const badge = ([label, css]) => `<span class="bg ${css}">${e(label)}</span>`;
+    const sheets = [];
+    let sheet;
+    let used;
+    const open = () => {
+        sheet = [`<h2>Conclusiones${sheets.length ? ' (continuación)' : ''}</h2>`];
+        used = 40;
+        sheets.push(sheet);
+    };
+    const room = (height) => { if (used + height > SHEET_HEIGHT) open(); };
+    open();
+    sheet.push(`<div class="state"><div class="row"><span>ESTADO DEL INMUEBLE</span>${badge(status)}</div><div class="cnt">
+        ${[['Grave', 'grave'], ['Media', 'media'], ['Baja', 'baja'], ['Informativa', 'info_']].map(([label, key]) =>
+        `<div style="border-top-color:var(--${key === 'info_' ? 'info' : key})"><strong>${counts[key]}</strong><small>${label}</small></div>`).join('')}
+        </div><p>${e(limitation)}</p></div>`);
+    used += 175;
+    for (const group of groups) {
+        let rows = null;
+        const close = () => { if (rows) sheet.push(`<table class="sys"><tr><th colspan="2">${e(group.name)}${badge(group.status)}</th></tr>${rows.join('')}</table>`); };
+        for (const item of group.items) {
+            // The full text is in its room's sheets.
+            const lines = wrappedParts(`${item.area}: ${item.text.replace(/\s+/gu, ' ')}`, 45);
+            const text = lines.length > 4 ? lines.slice(0, 4).join('').trimEnd().slice(0, -3) + '…' : lines.join('');
+            const height = Math.min(lines.length, 4) * 17 + 13;
+            if (!rows || used + height > SHEET_HEIGHT) {
+                close();
+                room(height + 52);
+                rows = [];
+                used += 52;
+            }
+            rows.push(`<tr><td class="ty">${PRIORITY[item.rank]}</td><td>${e(text)}</td></tr>`);
+            used += height;
+        }
+        close();
+    }
+    const lines = wrappedParts(conclusion, 48);
+    for (let start = 0; start < lines.length; start += 36) {
+        const part = lines.slice(start, start + 36);
+        room(part.length * 19 + 24);
+        sheet.push(`<p class="general">${start ? '' : '<strong>Conclusión general:</strong> '}${e(part.join(''))}</p>`);
+        used += part.length * 19 + 24;
+    }
+    return sheets.map(parts => parts.join(''));
+}
+
+module.exports = { buildConclusionSheets, TAGLINE, TUDEPACHECK_LOGO, styles, footer, buildMetricSheets };

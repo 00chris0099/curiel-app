@@ -209,7 +209,7 @@ export const ModuleObservaciones = memo(({
         <li key={photo.id} className="relative overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700">
             {!photo.observationId && canEdit && <button type="button" aria-label={`Editar foto: ${photo.caption || 'evidencia informativa'}`}
                 onClick={() => openEditor(undefined, photo)} className="absolute inset-0 z-[1] rounded-xl hover:bg-blue-500/5 focus-visible:ring-2 focus-visible:ring-blue-600" />}
-            {photo.url ? <img src={photo.url} alt={photo.caption || 'Evidencia del área'} loading="lazy" decoding="async" className="aspect-[4/3] w-full object-cover" />
+            {photo.url ? <img src={photo.url} alt={photo.caption || 'Evidencia del área'} loading="lazy" decoding="async" className="aspect-[3/4] w-full object-cover" />
                 : <p className="p-2 text-xs">Foto aún no disponible en este equipo.</p>}
             <div className="space-y-1 px-2 py-2 text-xs">
                 {photo.caption && <p className="break-words">{photo.caption}</p>}

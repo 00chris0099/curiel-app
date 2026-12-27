@@ -6,7 +6,7 @@ const { assertReportAccess } = require('../middlewares/inspectionPermissions');
 const { buildConclusionEvidence, conclusionHighlights, fieldSelection } = require('../pdf/inspectionConclusionDraft');
 const { assertReportTextLimits, normalizeReportText, summaryFields } = require('../utils/reportTextLimits');
 const { scheduleReportPreparation, wakeReportPreparation } = require('./reportPreparation');
-const { selectConclusionHighlights } = require('./openRouterConclusion');
+const { writeConclusion } = require('./openRouterConclusion');
 const logger = require('../utils/logger');
 
 const REVIEW = 'lista_revision';
@@ -22,7 +22,7 @@ async function readEvidence(db, inspectionId) {
 }
 
 async function scheduleConclusionDraft(tx, inspectionId, evidence) {
-    if (!enabled() || !evidence.buckets.some(bucket => bucket.candidates.length > 1)) return;
+    if (!enabled() || !evidence.buckets.length) return;
     await tx.inspectionConclusionDraft.createMany({
         data: { inspectionId, sourceVersion: evidence.sourceVersion, selection: [] }, skipDuplicates: true,
     });
@@ -38,8 +38,8 @@ function viewDraft(evidence, row, currentConclusion) {
         status: same && enabled() && !ready ? row.status : 'ready',
         source: ready && row.usedAi ? 'ai' : 'local',
         reviewed: ready && Boolean(row.approvedAt),
-        canPrepare: !same && enabled() && evidence.buckets.some(bucket => bucket.candidates.length > 1),
-        suggestedConclusion: evidence.general,
+        canPrepare: !same && enabled() && evidence.buckets.length > 0,
+        suggestedConclusion: (ready && row.usedAi && row.selection?.conclusion) || evidence.general,
         currentConclusion,
         highlights: conclusionHighlights(evidence, selection),
     };
@@ -129,12 +129,25 @@ async function processConclusionDrafts() {
         const claim = await drafts.updateMany({ where: { ...fields, status: 'pending' },
             data: { status: 'processing', dueAt: new Date(Date.now() + 45_000) } });
         if (!claim.count) return;
-        const inspection = await db.inspection.findUnique({ where: { id: job.inspectionId }, select: { status: true } });
+        const inspection = await db.inspection.findUnique({ where: { id: job.inspectionId }, select: { status: true, clientName: true, clientEmail: true, address: true, projectName: true } });
         const evidence = inspection?.status === REVIEW ? await readEvidence(db, job.inspectionId) : null;
-        const selected = evidence?.sourceVersion === job.sourceVersion
-            ? await selectConclusionHighlights(evidence, config.conclusions.openRouterKey) : null;
-        await drafts.updateMany({ where: { ...fields, status: 'processing' },
-            data: { status: 'ready', selection: selected ?? [], usedAi: Boolean(selected) } });
+        const conclusion = evidence?.sourceVersion === job.sourceVersion
+            ? await writeConclusion(evidence, config.conclusions.openRouterKey,
+                [inspection.clientName, inspection.clientEmail, inspection.address, inspection.projectName]) : null;
+        const applied = await db.$transaction(async tx => {
+            await tx.$queryRaw`SELECT id FROM inspections WHERE id = ${job.inspectionId}::uuid FOR UPDATE`;
+            const saved = await tx.inspectionConclusionDraft.updateMany({ where: { ...fields, status: 'processing' },
+                data: { status: 'ready', selection: conclusion ? { conclusion } : [], usedAi: Boolean(conclusion) } });
+            if (!saved.count || !conclusion) return false;
+            const current = await tx.inspection.findUnique({ where: { id: job.inspectionId }, select: { status: true } });
+            if (current?.status !== REVIEW) return false;
+            // Only the automatic summary is replaced; whatever a person wrote stays.
+            const replaced = await tx.inspectionSummary.updateMany({
+                where: { inspectionId: job.inspectionId, generalConclusion: evidence.general }, data: { generalConclusion: conclusion } });
+            if (replaced.count) await scheduleReportPreparation(tx, job.inspectionId, randomUUID());
+            return replaced.count > 0;
+        });
+        if (applied) wakeReportPreparation();
     } finally {
         running = false;
     }

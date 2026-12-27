@@ -42,6 +42,7 @@ test('la inspección de prueba queda lista para ver su informe y no avisa a nadi
     expect(report.areas.find(({ name }) => name === 'MUROS Y VANOS').calculatedAreaM2.toString()).toBe('7.11');
     expect(report.summary.totalAreaM2).toBe(70);
     expect(report.observations).toHaveLength(8);
+    expect(report.summary.generalConclusion).toMatch(/^Según lo observado.*seguridad/);
     expect(report.photos.filter(({ type }) => ['edificio', 'plano'].includes(type))).toHaveLength(2);
     expect(await db.notification.count()).toBe(pending);
 });

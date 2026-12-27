@@ -209,7 +209,9 @@ class InspectionReportService {
             photos: photos.map(({ id, url, type, areaId, observationId, caption, isMain, createdAt }) =>
                 ({ id, url, type, areaId, observationId, caption, isMain, createdAt })),
             summary: summary ? {
-                generalConclusion: summary.generalConclusion,
+                // Until someone writes it, the preview shows the summary of what was observed.
+                generalConclusion: automaticMetrics && !summary.generalConclusion?.trim()
+                    ? buildConclusionEvidence(sortedObservations).general : summary.generalConclusion,
                 metricNotes,
                 finalRecommendations: summary.finalRecommendations,
                 totalAreaM2: summary.totalAreaM2 == null ? null : Number(summary.totalAreaM2),

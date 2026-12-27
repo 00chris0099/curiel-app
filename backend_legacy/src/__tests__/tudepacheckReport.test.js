@@ -21,12 +21,28 @@ test('usa la marca de la plantilla, una sola firma y el contacto en cada hoja', 
     expect(count(html, '900 000 000')).toBe(count(html, '<section class="page'));
     expect(count(html, 'class="signature-single"')).toBe(1);
     expect(count(html, '<h2>Información general</h2>')).toBe(1);
-    expect(html).not.toMatch(/recomendaci|Informe de inspección<\/h2>|class="conclusions-group"/i);
+    expect(html).not.toMatch(/recomendaci|class="conclusions-group"/i);
     const drafted = { ...current, conclusionHighlights: [{ category: 'Acabados de arquitectura', priority: 'A corregir', fact: 'Dato', action: 'Pintar' }] };
     expect(buildInspectionReportHtml(drafted, { preview: true })).not.toContain('A corregir: Dato');
     expect(html).toContain(current.adminSignature.url);
     expect(html).not.toContain(current.inspectorSignature.signatureUrl);
     expect(buildInspectionReportHtml({ ...current, contact: { phone: null, email: null } }, { preview: true })).not.toContain('class="ft-contact');
+});
+
+test('las conclusiones siguen la plantilla y la firma cierra el informe en su propia hoja', async () => {
+    const current = await report();
+    current.observations[0].description = 'Texto largo de la observación. '.repeat(60);
+    const sheets = html => html.split('<section class="page').slice(1);
+    const pages = sheets(buildInspectionReportHtml(current, { preview: true }));
+    const closing = pages.filter(sheet => sheet.startsWith(' closing-v3'));
+    expect(closing[0]).toContain('ESTADO DEL INMUEBLE');
+    expect(count(closing.join(''), '<td class="ty">')).toBeGreaterThanOrEqual(current.observations.filter(item => item.severity !== 'informativa').length);
+    expect(count(closing.join(''), 'Conclusión general:')).toBe(1);
+    expect(pages.at(-1)).toContain('Informe realizado e inspeccionado por');
+    expect(pages.at(-1)).toContain(current.adminSignature.url);
+    const unsigned = sheets(buildInspectionReportHtml({ ...current, adminSignature: null }, { preview: true }));
+    expect(unsigned).toHaveLength(pages.length);
+    expect(unsigned.at(-1)).toContain('signature-line');
 });
 
 test('los informes aprobados con la marca anterior no cambian', async () => {

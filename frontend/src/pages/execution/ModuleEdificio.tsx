@@ -80,7 +80,7 @@ export const ModuleEdificio = memo(({
                     <img
                         src={mainPhoto.url || undefined}
                         alt="Foto del edificio"
-                        className="max-h-[55vh] w-full bg-gray-100 object-contain dark:bg-gray-800"
+                        className="mx-auto aspect-[3/4] h-[50vh] max-w-full object-cover"
                     />
                     <div className="flex items-center justify-between p-3">
                         <div>

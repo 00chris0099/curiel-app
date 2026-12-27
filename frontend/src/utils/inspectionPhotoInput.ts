@@ -102,6 +102,15 @@ export function getPhotoRotation(width: number, height: number, quarterTurns: nu
     return { width: turns % 2 ? height : width, height: turns % 2 ? width : height, angle: turns * Math.PI / 2 }
 }
 
+// Size, relative to a 3:4 vertical frame, that makes a photo fill it after being turned.
+export function coverVerticalFrame(ratio: number, quarterTurns: number) {
+    const turned = quarterTurns % 2 !== 0
+    const shown = turned ? 1 / ratio : ratio
+    const across = Math.max(3, 4 * shown)
+    const down = across / shown
+    return { width: `${(turned ? down : across) / 3 * 100}%`, height: `${(turned ? across : down) / 4 * 100}%` }
+}
+
 export type PhotoPoint = { x: number; y: number }
 
 export function unrotatePhotoPoint({ x, y }: PhotoPoint, quarterTurns: number): PhotoPoint {

@@ -74,8 +74,8 @@ export function InspectionConclusionReview({ inspectionId, online, canReview, on
                 {!online ? 'Conéctate para revisar o guardar las conclusiones.' : !draft ? (error ? 'Propuesta no disponible.' : 'Consultando la propuesta…')
                     : draft.reviewed ? 'Conclusión revisada guardada en el informe.'
                     : draft.status !== 'ready' ? 'Preparando la propuesta. Ya puedes usar el resumen local o abrir el PDF.'
-                    : draft.source === 'ai' ? 'Propuesta basada en observaciones registradas, con selección asistida por IA.'
-                    : 'Resumen local disponible. No es necesario usar IA para continuar.'}
+                    : draft.source === 'ai' ? 'Conclusión redactada con IA a partir de las observaciones. Revísala antes de aprobar.'
+                    : 'Resumen automático de las observaciones. Puedes editarlo antes de aprobar.'}
             </p>
             {error && <div role="alert" className="flex flex-wrap items-center gap-2 text-red-700 dark:text-red-300">
                 <p>{error}</p>
@@ -92,7 +92,7 @@ export function InspectionConclusionReview({ inspectionId, online, canReview, on
                     <p className="text-gray-600 dark:text-gray-300">Al guardar, la conclusión pasa a la siguiente versión del PDF.</p>
                     <div className="flex flex-wrap gap-2">
                         {draft.canPrepare && <button type="button" className="btn btn-secondary min-h-11" disabled={!online || busy || !!error}
-                            onClick={() => { void run(false); }}>Preparar propuesta</button>}
+                            onClick={() => { void run(false); }}>Redactar con IA</button>}
                         <button type="button" className="btn btn-secondary min-h-11" disabled={!online || busy || text === draft.suggestedConclusion}
                             onClick={() => setEdited(draft.suggestedConclusion)}>Usar resumen propuesto</button>
                         <button type="button" className="btn btn-primary min-h-11" disabled={!online || busy || !!error || invalid || !text.trim()}

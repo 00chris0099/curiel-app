@@ -3,6 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import { getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
+import { VerticalPhoto } from '../components/VerticalPhoto';
 import { AutoResizeTextarea } from '../components/AutoResizeTextarea';
 import { ReportTextFeedback } from '../components/ReportTextFeedback';
 import { Loader } from '../components/Loader';
@@ -803,10 +804,8 @@ export const InspectionAreaDetail = () => {
                 <fieldset disabled={isSavingPhoto || photoPicker.receiving} className="mb-3 sm:mb-5 min-w-0 space-y-4">
                     {pendingPhoto && (
                         <div className="overflow-hidden rounded-xl border border-slate-200 bg-slate-50 dark:border-gray-700 dark:bg-gray-900">
-                            <div className="grid aspect-[4/3] max-h-72 place-items-center overflow-hidden bg-slate-900">
-                                {previewUrl ? <img src={previewUrl} alt="Vista previa de la evidencia" decoding="async"
-                                    className={`max-h-full max-w-full object-contain ${(areaPhotoForm.quarterTurns ?? 0) % 2 ? 'scale-75' : ''}`}
-                                    style={{ transform: `rotate(${(areaPhotoForm.quarterTurns ?? 0) * 90}deg)` }} />
+                            <div className="grid min-h-40 place-items-center overflow-hidden bg-slate-900">
+                                {previewUrl ? <VerticalPhoto src={previewUrl} turns={areaPhotoForm.quarterTurns ?? 0} alt="Vista previa de la evidencia" className="h-80" />
                                     : <p role="status" className="px-4 text-center text-sm text-slate-200">
                                         {previewLoading ? 'Cargando foto…' : 'Este equipo no pudo mostrar la foto. El archivo se conserva en el borrador.'}
                                     </p>}
@@ -926,7 +925,7 @@ export const InspectionAreaDetail = () => {
                                 src={photoSource(photo)}
                                 alt={photoSource(photo) ? photo.caption || 'Foto' : 'Foto pendiente de descargar para consultar sin señal'}
                                 loading="lazy"
-                                className="aspect-[4/3] w-full rounded-lg object-cover min-[420px]:h-36"
+                                className="aspect-[3/4] w-full rounded-lg object-cover"
                             />
                             {photo.isMain && (
                                 <span className="absolute left-1.5 top-1.5 z-10 rounded-full bg-amber-400 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-950 shadow">

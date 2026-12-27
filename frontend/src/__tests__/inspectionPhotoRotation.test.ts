@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createCaptureThumbnail, getPhotoRotation, paintPhotoMarks, prepareInspectionPhoto } from '../utils/inspectionPhotoInput';
+import { coverVerticalFrame, createCaptureThumbnail, getPhotoRotation, paintPhotoMarks, prepareInspectionPhoto } from '../utils/inspectionPhotoInput';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -107,4 +107,16 @@ describe('vista previa liviana de la captura', () => {
         await expect(createCaptureThumbnail(heif)).resolves.toBeUndefined();
         expect(decode).not.toHaveBeenCalled();
     });
+});
+
+it('la foto llena siempre el marco vertical, también al girarla', () => {
+    expect(coverVerticalFrame(3 / 4, 0)).toEqual({ width: '100%', height: '100%' });
+    for (const ratio of [3 / 4, 4 / 3, 9 / 16]) for (const turns of [0, 1, 2, 3]) {
+        const size = coverVerticalFrame(ratio, turns);
+        const width = parseFloat(size.width) * 3; const height = parseFloat(size.height) * 4;
+        expect(width / height).toBeCloseTo(ratio);
+        const [across, down] = turns % 2 ? [height, width] : [width, height];
+        expect(across).toBeGreaterThanOrEqual(299.99);
+        expect(down).toBeGreaterThanOrEqual(399.99);
+    }
 });

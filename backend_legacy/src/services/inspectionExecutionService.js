@@ -519,7 +519,9 @@ class InspectionExecutionService {
                 ? storedSummary?.finalRecommendations
                 : textFor('finalRecommendations');
             const evidence = await readEvidence(tx, inspectionId);
-            const generalConclusion = recordedConclusion?.trim() ? recordedConclusion : evidence.general;
+            // The default text says nothing about this inspection, so it does not count as a written conclusion.
+            const written = recordedConclusion?.trim() && recordedConclusion.trim() !== defaults?.trim();
+            const generalConclusion = written ? recordedConclusion : evidence.general;
             await this._recalculateSummary(inspectionId, tx, defaults, measurement);
 
             const canApprove = isMasterAdmin || ['admin', 'arquitecto'].includes(userRole);

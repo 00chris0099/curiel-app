@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { Camera, Brush, Images, RotateCw, Star, type LucideIcon } from 'lucide-react';
+import { VerticalPhoto } from '../../components/VerticalPhoto';
 import { useCapturePreview } from '../../hooks/useCapturePreview';
 import { ReportTextFeedback } from '../../components/ReportTextFeedback';
 import { PhoneCameraControl } from '../../components/inspections/PhoneCameraControl';
@@ -81,10 +82,7 @@ export function ObservationCaptureEditor({ accountId, inspectionId, draft, store
                 <input {...picker.galleryInput} className="hidden" />
                 <div className={`relative grid place-items-center overflow-hidden rounded-xl bg-slate-900 text-white ${preview ? '' : 'h-40'}`}>
                     {preview ? (
-                        <div className="grid w-full place-items-center" style={turns % 2 ? { aspectRatio: '1 / 1' } : undefined}>
-                            <div className="relative" style={{ transform: `rotate(${turns * 90}deg)` }}>
-                                <img src={preview} alt="Vista previa de la evidencia" decoding="async" draggable={false}
-                                    className={`block w-auto max-w-full object-contain ${turns % 2 ? 'max-h-[min(24rem,85vw)]' : 'max-h-[24rem]'}`} />
+                        <VerticalPhoto src={preview} turns={turns} alt="Vista previa de la evidencia" className="h-80">
                                 {marks.map((point, index) => (
                                     <span key={index} aria-hidden="true" className="pointer-events-none absolute aspect-square w-[9%] -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-rose-500 ring-1 ring-white"
                                         style={{ left: `${point.x * 100}%`, top: `${point.y * 100}%` }} />
@@ -96,8 +94,7 @@ export function ObservationCaptureEditor({ accountId, inspectionId, draft, store
                                             points={(stroke.points.length > 1 ? stroke.points : [...stroke.points, ...stroke.points]).map(({ x, y }) => `${x},${y}`).join(' ')} />
                                     ))}
                                 </svg>
-                            </div>
-                        </div>
+                        </VerticalPhoto>
                     ) : <p role="status" className="max-w-64 px-4 text-center text-sm text-slate-200">
                         {draft.file ? loading ? 'Cargando foto…' : 'Este equipo no pudo mostrar la foto. El archivo se conserva en el borrador.'
                             : 'Toma una foto o elígela de la galería.'}

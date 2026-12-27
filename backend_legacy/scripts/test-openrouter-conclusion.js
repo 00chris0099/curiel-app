@@ -88,13 +88,14 @@ if (require.main === module) {
             const key = process.env.OPENROUTER_API_KEY;
             if (!/^sk-or-[^\s]+$/u.test(key ?? '')) throw new Error(`Configura OPENROUTER_API_KEY en ${secretFile()}.`);
             const { buildConclusionEvidence } = require('../src/pdf/inspectionConclusionDraft');
-            const { selectConclusionHighlights } = require('../src/services/openRouterConclusion');
-            const evidence = buildConclusionEvidence(findings.filter(item => item.priority === 'baja').map(item => ({
-                id: item.id, description: item.fact, recommendation: item.action, type: 'acabados', severity: 'leve',
+            const { writeConclusion } = require('../src/services/openRouterConclusion');
+            const evidence = buildConclusionEvidence(findings.map(item => ({
+                id: item.id, description: item.fact, recommendation: item.action, type: { E: 'electrico', S: 'sanitario', A: 'acabados' }[item.id[0]],
+                severity: { grave: 'alta', media: 'media', baja: 'leve' }[item.priority],
             })));
             let status;
             let networkError;
-            const result = await selectConclusionHighlights(evidence, key, async (url, init) => {
+            const result = await writeConclusion(evidence, key, [], async (url, init) => {
                 try {
                     const response = await fetch(url, init);
                     status = response.status;
@@ -104,7 +105,7 @@ if (require.main === module) {
                     throw error;
                 }
             });
-            console.log(result ? 'Integración: selección válida con costo cero confirmado por OpenRouter.'
+            console.log(result ? 'Integración: conclusión válida con costo cero confirmado por OpenRouter.\n\n' + result
                 : 'Integración: sin respuesta gratuita verificable; se usa el resumen local sin reintentos.');
             if (process.argv.includes('--diagnostic')) console.log(status ? `Respuesta HTTP ${status}` : networkError || 'No se envió la solicitud.');
             return;

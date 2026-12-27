@@ -103,7 +103,8 @@ async function createSampleInspection() {
         await view('Baño principal', room(bath, ...bathroom), 'Vista general del baño principal.');
         await finding('Baño principal', 'media', 'sanitario', 'Falta sellado entre el lavatorio y la pared.', room(bath + ring(410, 435, 95), ...bathroom));
         await finding('Baño principal', 'leve', 'acabados', 'Junta de cerámico sin fragua detrás del inodoro.', room(bath + ring(930, 560, 80), ...bathroom));
-        await execution.updateSummary(id, { generalConclusion: 'El inmueble requiere atención inmediata en la mampara de la sala. Las demás observaciones son correcciones de acabado que deben resolverse antes de la entrega.' }, ...actor);
+        // Left blank on purpose: the report writes it from the observations.
+        await execution.updateSummary(id, { generalConclusion: '' }, ...actor);
         return db.inspection.findUnique({ where: { id } });
     } catch (error) {
         await db.photo.deleteMany({ where: { inspectionId: id } });
