@@ -793,7 +793,7 @@ describe('Inspection Execution Endpoints', () => {
                         await Promise.all([processFinalReports(), processFinalReports()]);
                         expect(smtp).toHaveBeenCalledTimes(1);
                         expect(smtp.mock.calls[0][0].to).toBe('recipient@example.test');
-                        expect(smtp.mock.calls[0][0].subject).toBe('Tu informe de inspección DEPAINSPECT');
+                        expect(smtp.mock.calls[0][0].subject).toBe('Tu informe de inspección TuDepaCheck');
                         await request(app).get(delivery).set('Authorization', admin).expect(200)
                             .expect(({ body }) => expect(body.data).toMatchObject({ status: 'sent', canRetry: false }));
                         await request(linkApp).get(signed.pathname + signed.search).expect(404);

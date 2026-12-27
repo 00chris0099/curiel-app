@@ -665,7 +665,6 @@ export interface DashboardKPIs {
     activeArchitects: number;
     dailyProductivity: Array<{ date: string; count: number }>;
 }
-export type InspectionReportFormat = 'pdf' | 'docx';
 
 export interface InspectionReportReissue {
     version: string;

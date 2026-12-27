@@ -1,6 +1,17 @@
 const { prisma } = require('../lib/databases');
 const { uploadToCloudinary } = require('../utils/cloudinary');
 const logger = require('../utils/logger');
+const { AppError } = require('../middlewares/errorHandler');
+
+// The empty margin around the ink would make the signature look tiny in the report.
+async function fitSignature(buffer) {
+    try {
+        const image = require('sharp')(buffer, { limitInputPixels: 60_000_000 }).rotate();
+        return await image.trim({ threshold: 25 }).resize({ width: 1200, height: 500, fit: 'inside', withoutEnlargement: true }).png().toBuffer();
+    } catch {
+        throw new AppError('No se pudo leer la imagen de la firma. Usa un PNG o JPG con la firma visible.', 400, 'INVALID_SIGNATURE_IMAGE');
+    }
+}
 
 class AdminSignatureService {
     async getSignature(db = prisma.admin, strict = false) {
@@ -27,7 +38,7 @@ class AdminSignatureService {
     }
 
     async uploadSignature(file, userId) {
-        const result = await uploadToCloudinary(file.buffer, {
+        const result = await uploadToCloudinary(await fitSignature(file.buffer), {
             folder: 'curiel/admin/signature',
             resource_type: 'image',
             format: 'png'
@@ -66,3 +77,4 @@ class AdminSignatureService {
 }
 
 module.exports = new AdminSignatureService();
+module.exports.fitSignature = fitSignature;

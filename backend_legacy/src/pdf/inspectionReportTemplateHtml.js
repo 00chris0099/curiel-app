@@ -3,6 +3,7 @@ const path = require('path');
 const { copyLabel, copySourceNote } = require('./reportReissueLabel');
 const { paginateFindingDetails, conclusionPages } = require('./inspectionEvidenceLayout');
 const { highlightText } = require('./inspectionConclusions');
+const tudepacheck = require('./tudepacheckLayout');
 
 const HTML_LAYOUT_ID = 'plantilla-informe-3x2';
 const DEPAINSPECT_LAYOUT_V1 = 'plantilla-informe-3x2-depainspect-v1';
@@ -11,6 +12,10 @@ const DEPAINSPECT_LAYOUT_V3 = 'plantilla-informe-3x2-depainspect-v3';
 const DEPAINSPECT_LAYOUT_ID = 'plantilla-informe-3x2-depainspect-v4';
 const isDepaInspectLayout = (layout) => [DEPAINSPECT_LAYOUT_V1, DEPAINSPECT_LAYOUT_V2, DEPAINSPECT_LAYOUT_V3, DEPAINSPECT_LAYOUT_ID].includes(layout);
 const DEPAINSPECT_NAME = 'DEPAINSPECT';
+const TUDEPACHECK_LAYOUT_ID = 'plantilla-tudepacheck-v1';
+const TUDEPACHECK_NAME = 'TuDepaCheck';
+const reportBrandName = (layout) => layout === TUDEPACHECK_LAYOUT_ID ? TUDEPACHECK_NAME
+    : isDepaInspectLayout(layout) ? DEPAINSPECT_NAME : 'CURIEL';
 const html = fs.readFileSync(path.join(__dirname, 'plantilla_informe.html'), 'utf8');
 const CONTACT = '983 893 067 · info@tudepacheck.com';
 const SEVERITY = {
@@ -63,7 +68,7 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
     const { inspection, areas, summary, inspectorSignature, adminSignature, reissue } = report;
     const { buildingPhoto, planPhoto, sections, totalArea, inspectorName, inspectorRole, capValue,
         district, province, address, buildingName, apartmentNumber, serviceType, complianceText,
-        allRecommendations, brandName, isDepaInspect, metricLayout } = model;
+        allRecommendations, brandName, isDepaInspect, isTuDepaCheck, metricLayout, metricRows } = model;
     const pages = [];
     const photo = (item, label, width) => `<div class="ph">${item?.url
         ? image(item.url, label, null, width)
@@ -77,11 +82,11 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
         <span class="sl">${e(heading)}</span><span class="pg">Página ${pages.length + 1}${reissue ? `<small class="copy-mark">${e(copyLabel)}</small>` : ''}</span>
     </header>
     <div class="bd">${content}</div>
-    <footer class="ft">
+    <footer class="ft">${isTuDepaCheck ? tudepacheck.footer(report.contact, e) : `
         <svg viewBox="0 0 670 96" preserveAspectRatio="none" aria-hidden="true">
             <path class="footer-dark" d="M0 96H126L352 43Q391 34 425 44L565 96Z"/>
             <path class="footer-gold" d="M0 96H175L476 29Q514 19 553 32L670 73V96Z"/>
-        </svg>${isDepaInspect ? '' : `<p>${CONTACT}</p>`}
+        </svg>${isDepaInspect ? '' : `<p>${CONTACT}</p>`}`}
     </footer>
 </section>`);
     };
@@ -104,15 +109,19 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
     page('cover', tagline, `<h1 class="ttl">INFORME DE INSPECCIÓN</h1><p>${e(project.length > 125 ? 'Ver información general (continuación).' : project)}</p>
         ${reissue ? `<p class="copy-notice">${e(copySourceNote(reissue))}</p>` : ''}
         <h2>Información general</h2>${details(briefInfo)}
-        <figure class="cover-image"><h2${metricLayout ? ' class="facade-title"' : ''}>${metricLayout ? 'FACHADA DE EDIFICIO' : 'Ubicación del inmueble'}</h2>${photo(buildingPhoto, 'Foto del edificio', 1000)}
+        <figure class="cover-image"><h2${metricLayout || isTuDepaCheck ? ' class="facade-title"' : ''}>${metricLayout || isTuDepaCheck ? 'FACHADA DE EDIFICIO' : 'Ubicación del inmueble'}</h2>${photo(buildingPhoto, 'Foto del edificio', 1000)}
             ${inline(buildingPhoto?.caption).length <= 160 ? note(buildingPhoto?.caption) : ''}</figure>
-        <p class="image-note">Inspección registrada: ${e(formatDateTime(report.generatedAt))}</p>`);
+        ${isTuDepaCheck ? '' : `<p class="image-note">Inspección registrada: ${e(formatDateTime(report.generatedAt))}</p>`}`);
     if (project.length > 125) longInfo.unshift(['Proyecto', inspection.projectName]);
     prose('continuation', tagline, 'Información general (continuación)', [
         ...longInfo.map(([label, value]) => `${label}: ${value}`),
         ...(inline(buildingPhoto?.caption).length > 160 ? [`Foto del edificio: ${buildingPhoto.caption}`] : []),
     ].join('\n\n'));
 
+    if (isTuDepaCheck) {
+        tudepacheck.buildMetricSheets(metricRows, { note: summary?.metricNotes || complianceText, planPhoto, totalArea }, { e, photo, formatMetric })
+            .forEach(content => page('metric', tagline, content));
+    } else {
     const measured = metricLayout?.pages || chunk(areas, 18);
     if (!measured.length) measured.push([]);
     const metricNotes = summary?.metricNotes;
@@ -137,6 +146,7 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
         metricNotesInline ? '' : metricNotes,
     ]).filter(Boolean).join('\n\n');
     prose('continuation', tagline, 'Notas de la inspección métrica', notes);
+    }
 
     const counts = { grave: 0, media: 0, baja: 0, info_: 0 };
     if (model.evidence) {
@@ -252,6 +262,8 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
         page('signatures-v3', tagline, `<h2>Informe de inspección</h2><h3>Información general</h3>
             ${details(briefInfo.filter(([label]) => ['Cliente', 'Dirección', 'Distrito', 'Provincia', 'Edificio', 'Fecha de inspección', 'Inmueble'].includes(label)))}
             ${reissue ? `<p class="copy-notice">${e(copySourceNote(reissue))}</p>`
+                : isTuDepaCheck ? adminSignature?.url ? `<h3>Informe realizado e inspeccionado por</h3>
+                <div class="signature-single">${photo(adminSignature, 'Firma', 480)}</div>` : ''
                 : signatureImages.length ? `<h3>Informe realizado e inspeccionado por</h3><div class="signatures-images">
                 ${signatureImages.map(([url, label]) => photo({ url }, label, 480)).join('')}</div>` : ''}`);
     } else {
@@ -282,10 +294,13 @@ function buildAttachedInspectionHtml(report, model, { preview, image, escapeHtml
     const cssUrl = brandImage?.replace(/["\\<>\r\n\f]/g, character => '\\' + character.charCodeAt(0).toString(16) + ' ');
     const tokens = {
         TITLE: e(inspection.projectName), IMAGE_ORIGINS: preview ? 'https: ' : '', PAGES: pages.join('\n'),
-        BRAND_ATTRIBUTE: isDepaInspect ? ' data-report-brand="depainspect"' : '',
+        BRAND_ATTRIBUTE: isDepaInspect ? ' data-report-brand="depainspect"' : isTuDepaCheck ? ' data-report-brand="tudepacheck"' : '',
         BRAND_STYLE: cssUrl ? `.brand { background-image:url("${cssUrl}"); }` : '',
+        BRAND_OVERRIDES: isTuDepaCheck ? `<style>${tudepacheck.styles}</style>\n` : '',
+        FONT_ORIGINS: isTuDepaCheck ? ' font-src data:;' : '',
     };
-    return html.replace(/@@(TITLE|IMAGE_ORIGINS|PAGES|BRAND_STYLE|BRAND_ATTRIBUTE)@@/g, (_, key) => tokens[key]);
+    return html.replace(/@@(TITLE|IMAGE_ORIGINS|PAGES|BRAND_STYLE|BRAND_ATTRIBUTE|BRAND_OVERRIDES|FONT_ORIGINS)@@/g, (_, key) => tokens[key]);
 }
 
-module.exports = { buildAttachedInspectionHtml, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V1, DEPAINSPECT_LAYOUT_V2, DEPAINSPECT_LAYOUT_V3, isDepaInspectLayout, DEPAINSPECT_NAME };
+module.exports = { buildAttachedInspectionHtml, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V1, DEPAINSPECT_LAYOUT_V2, DEPAINSPECT_LAYOUT_V3, isDepaInspectLayout, DEPAINSPECT_NAME,
+    TUDEPACHECK_LAYOUT_ID, TUDEPACHECK_NAME, reportBrandName };

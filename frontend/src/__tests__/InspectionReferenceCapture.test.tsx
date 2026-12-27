@@ -63,3 +63,16 @@ it('conserva la captura al corregir un pie de foto que supera 250 caracteres', a
     await waitFor(() => expect(onUploadPhoto).toHaveBeenCalledExactlyOnceWith('edificio', 'Fachada', file));
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Guardar foto' })).not.toBeInTheDocument());
 });
+
+it.each([
+    ['edificio', ModuleEdificio], ['plano', ModuleFotoPlano],
+] as const)('admite una sola foto de %s y pide quitarla para cambiarla', async (type, Module) => {
+    const photo = { id: 'actual', type, url: 'https://example.com/foto.jpg' } as Parameters<typeof ModuleEdificio>[0]['photos'][number];
+    const props = { accountId: `una-${type}`, inspectionId: 'visita', busyAction: null, canEdit: true,
+        getEntitySyncState: () => 'synced' as const, onUploadPhoto: vi.fn(), onDeletePhoto: vi.fn() };
+    const { rerender } = render(<Module {...props} photos={[photo]} />);
+    expect(await screen.findByText(/una sola foto/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Cámara del teléfono')).not.toBeInTheDocument();
+    rerender(<Module {...props} photos={[]} />);
+    expect(await screen.findByLabelText('Cámara del teléfono')).toBeInTheDocument();
+});

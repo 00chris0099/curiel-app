@@ -2,6 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import toast from 'react-hot-toast';
 import apiClient, { getApiErrorMessage } from '../api/axios';
 import { CustomIcon } from '../components/CustomIcon';
+import { ReportContactSettings } from '../components/ReportContactSettings';
+import { useAuthStore } from '../store/authStore';
 import apiKeyService, { type ApiKey } from '../services/apiKey.service';
 import { useConfirmDialog } from '../components/common/useConfirmDialog';
 
@@ -15,6 +17,7 @@ Los puntos de gas están conforme al cuadro de acabados. Se recomienda pedir a s
 
 export const Config = () => {
     const { confirm, ConfirmDialog } = useConfirmDialog();
+    const isMasterAdmin = useAuthStore(({ user }) => user?.isMasterAdmin === true);
     const [activeTab, setActiveTab] = useState<TabType>('api_keys');
     const [keys, setKeys] = useState<ApiKey[]>([]);
     const [isLoading, setIsLoading] = useState(true);
@@ -86,13 +89,13 @@ export const Config = () => {
         const file = e.target.files?.[0];
         if (!file) return;
 
-        if (file.type !== 'image/png') {
-            toast.error('Solo se aceptan archivos PNG');
+        if (!['image/png', 'image/jpeg'].includes(file.type)) {
+            toast.error('Solo se aceptan imágenes PNG o JPG');
             return;
         }
 
-        if (file.size > 2 * 1024 * 1024) {
-            toast.error('La imagen no debe superar 2MB');
+        if (file.size > 8 * 1024 * 1024) {
+            toast.error('La imagen no debe superar 8 MB');
             return;
         }
 
@@ -255,13 +258,15 @@ export const Config = () => {
                 </div>
             </div>
 
+            {isMasterAdmin && <ReportContactSettings />}
+
             {/* Firma del administrador */}
             <div className="rounded-lg border border-gray-200 bg-white p-5 dark:border-gray-800 dark:bg-gray-900">
                 <div className="flex items-center gap-3 mb-4">
                     <CustomIcon name="note-pencil" size="sm" tone="cream" />
                     <div>
-                        <h2 className="text-sm font-bold text-gray-900 dark:text-white">Firma del Administrador</h2>
-                        <p className="text-xs text-gray-500 dark:text-gray-400">Imagen que aparece al final de los informes de inspeccion.</p>
+                        <h2 className="text-sm font-bold text-gray-900 dark:text-white">Firma del informe</h2>
+                        <p className="text-xs text-gray-500 dark:text-gray-400">Es la única firma del informe. Se recorta el borde vacío para que se vea a buen tamaño.</p>
                     </div>
                 </div>
 
@@ -293,14 +298,14 @@ export const Config = () => {
                         className="flex items-center gap-2 rounded-lg border border-dashed border-gray-300 bg-gray-50 px-4 py-6 text-sm text-gray-500 transition-colors hover:border-gray-400 hover:bg-gray-100 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-400 dark:hover:border-gray-600 w-full justify-center"
                     >
                         <CustomIcon name="plus" size="xs" tone="mist" />
-                        {isUploadingSignature ? 'Subiendo...' : 'Subir firma (PNG, max 2MB)'}
+                        {isUploadingSignature ? 'Subiendo...' : 'Subir firma (PNG o JPG, máx. 8 MB)'}
                     </button>
                 )}
 
                 <input
                     ref={signatureInputRef}
                     type="file"
-                    accept="image/png"
+                    accept="image/png,image/jpeg"
                     className="hidden"
                     onChange={handleUploadSignature}
                 />

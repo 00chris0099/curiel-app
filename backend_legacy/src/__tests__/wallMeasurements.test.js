@@ -65,12 +65,14 @@ it('el informe lleva la nota automática o la editada, sin anexos ni hallazgo du
         photo: { findMany: async () => [] }, signature: { findMany: async () => [] },
         inspectionSummary: { findUnique: async () => ({ metricNotes, totalAreaM2: 50 }) },
         inspectionConclusionDraft: { findUnique: async () => null },
+        $queryRawUnsafe: async () => [{ key: 'report_contact_phone', value: '900 000 000' }],
     }).then(({ report }) => report);
     const report = await load('en_proceso', null);
     expect(report.summary.metricNotes).toContain('13.50% del área total');
     expect(report.observations).toEqual([]);
     const model = buildReportModel(report);
-    const rows = model.metricLayout.pages.flat();
+    const rows = model.metricRows;
+    expect(report).toMatchObject({ layoutVersion: 'plantilla-tudepacheck-v1', contact: { phone: '900 000 000', email: null } });
     expect(rows.map(area => area.name)).toEqual(['Sala', 'MUROS Y VANOS']);
     expect(rows.reduce((sum, area) => sum + area.calculatedAreaM2, 0)).toBe(model.totalArea);
     const html = buildInspectionReportHtml(report, { preview: true });

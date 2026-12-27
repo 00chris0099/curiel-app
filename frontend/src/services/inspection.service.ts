@@ -1,6 +1,6 @@
 import axios from 'axios';
 import apiClient from '../api/axios';
-import { downloadInspectionExport, inspectionReportPath, retryReportPreview, ReportVersionChangedError, type ReportDownloadOptions } from './reportExport';
+import { downloadInspectionExport, inspectionReportPath, type ReportDownloadOptions } from './reportExport';
 import type {
     Inspection,
     InspectionArea,
@@ -340,11 +340,7 @@ const inspectionService = {
     },
 
     async downloadReport(id: string, options?: ReportDownloadOptions): Promise<Blob> {
-        return downloadInspectionExport(id, 'pdf', options);
-    },
-
-    async downloadReportDocx(id: string, options?: ReportDownloadOptions): Promise<Blob> {
-        return downloadInspectionExport(id, 'docx', options);
+        return downloadInspectionExport(id, options);
     },
 
     async listReportReissues(id: string, signal?: AbortSignal): Promise<InspectionReportReissues> {
@@ -357,23 +353,6 @@ const inspectionService = {
         const { data } = await apiClient.post<ApiResponse<InspectionReportReissue>>(`${inspectionReportPath(id)}/reissues`, undefined, { signal, timeout: 15_000 });
         if (!data.data) throw new Error('No se pudo confirmar la creación de la copia.');
         return data.data;
-    },
-
-    async previewReport(id: string, signal?: AbortSignal, reissueVersion?: string): Promise<{ html: string; version: string }> {
-        const response = await retryReportPreview(() => apiClient.get<string>(`${inspectionReportPath(id, reissueVersion)}/preview`, {
-            responseType: 'text',
-            timeout: 10000,
-            signal,
-        }), signal);
-        if (!String(response.headers['content-type'] || '').toLowerCase().startsWith('text/html')) {
-            throw new Error('El servidor no devolvió una vista previa válida.');
-        }
-        const version = response.headers['x-report-version'];
-        if (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version)) {
-            throw new Error('El servidor no devolvió una versión válida del informe.');
-        }
-        if (reissueVersion && version !== reissueVersion) throw new ReportVersionChangedError('La versión no corresponde a la copia seleccionada.');
-        return { html: response.data, version };
     },
 
     async downloadReportAndSaveToDrive(id: string): Promise<{ blob: Blob; driveUrl?: string } | { requiresAuth: boolean; authUrl: string }> {

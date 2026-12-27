@@ -12,7 +12,7 @@ const list = vi.mocked(inspectionService.listReportReissues);
 const create = vi.mocked(inspectionService.createReportReissue);
 const copy = { version: 'a'.repeat(64), sourceVersion: null, createdAt: '2026-11-30T18:01:00.000Z' };
 
-describe('copias DEPAINSPECT', () => {
+describe('copias del informe', () => {
     beforeEach(() => vi.resetAllMocks());
 
     it('advierte si no hay versión aprobada y abre la copia exacta tras confirmar', async () => {

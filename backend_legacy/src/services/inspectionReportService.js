@@ -4,17 +4,18 @@ const config = require('../config');
 const logger = require('../utils/logger');
 const { prisma } = require('../lib/databases');
 const { AppError } = require('../middlewares/errorHandler');
-const { buildInspectionReportHtml, buildReportModel, usesLegacyLayout, usesCorporateArchive, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, isDepaInspectLayout, escapeHtml } = require('../pdf/inspectionReportTemplate');
+const { buildInspectionReportHtml, buildReportModel, usesLegacyLayout, usesCorporateArchive, HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, isDepaInspectLayout, TUDEPACHECK_LAYOUT_ID, escapeHtml } = require('../pdf/inspectionReportTemplate');
 const { corporatePrintOptions } = require('../pdf/historical/inspectionReportLayoutA4');
 const { loadReportMedia } = require('../pdf/reportMedia');
 const { buildConclusionEvidence, conclusionHighlights, isComputedMetricObservation } = require('../pdf/inspectionConclusionDraft');
 const { automaticMetricNote, calculateWallMeasurement, countsTowardArea, declaredSquareMeters, isWallArea } = require('../utils/wallMeasurements');
 const adminSignatureService = require('./adminSignatureService');
+const adminSettingsService = require('./adminSettingsService');
 const reportJobQueue = require('./reportJobQueue');
 const reportFileCache = require('./reportFileCache');
 
 // Incrementar al cambiar las plantillas o el contrato visual.
-const REPORT_TEMPLATE_VERSION = '3.5.0';
+const REPORT_TEMPLATE_VERSION = '4.0.0';
 const mediaInFlight = new Map();
 
 function versionReport(report) {
@@ -121,7 +122,7 @@ class InspectionReportService {
         const sourceVersion = source.archived ? source.version : null;
         const report = {
             ...source.report,
-            layoutVersion: DEPAINSPECT_LAYOUT_ID,
+            layoutVersion: source.report.layoutVersion === TUDEPACHECK_LAYOUT_ID ? TUDEPACHECK_LAYOUT_ID : DEPAINSPECT_LAYOUT_ID,
             inspectorSignature: null,
             adminSignature: null,
             reissue: { sourceVersion }
@@ -136,7 +137,7 @@ class InspectionReportService {
             if (archived) return { report: archived.snapshot, version: archived.version, archived: true };
         }
         const inspectionId = inspection.id;
-        const [areas, observations, photos, summary, signatures, adminSignature, inspector] = await Promise.all([
+        const [areas, observations, photos, summary, signatures, adminSignature, contact, inspector] = await Promise.all([
             db.inspectionArea.findMany({
                 where: { inspectionId },
                 orderBy: [{ sortOrder: 'asc' }, { createdAt: 'asc' }, { id: 'asc' }]
@@ -157,6 +158,7 @@ class InspectionReportService {
                 orderBy: [{ createdAt: 'desc' }, { id: 'asc' }]
             }),
             adminSignatureService.getSignature(db, Boolean(tx)),
+            adminSettingsService.getReportContact(db, Boolean(tx)),
             inspection.inspectorId ? db.user.findUnique({
                 where: { id: inspection.inspectorId },
                 select: { fullName: true, roles: { select: { role: { select: { name: true } } } } }
@@ -219,7 +221,8 @@ class InspectionReportService {
             inspectorSignature: inspectorSignature ? { signatureUrl: inspectorSignature.signatureUrl } : null,
             adminSignature,
             companyTagline: config.pdf.companyTagline,
-            layoutVersion: DEPAINSPECT_LAYOUT_ID,
+            contact,
+            layoutVersion: TUDEPACHECK_LAYOUT_ID,
             generatedAt: inspection.createdAt || inspection.scheduledDate
         };
         return { report, version: versionReport(report) };
@@ -259,7 +262,7 @@ class InspectionReportService {
             const filename = this._exportFileName(snapshot, format);
             const cached = await this.findExport(snapshot, format);
             if (cached) return cached;
-            if (archived && (report.layoutVersion === HTML_LAYOUT_ID || isDepaInspectLayout(report.layoutVersion))) {
+            if (archived && (report.layoutVersion === HTML_LAYOUT_ID || report.layoutVersion === TUDEPACHECK_LAYOUT_ID || isDepaInspectLayout(report.layoutVersion))) {
                 const finalFile = await reportFileCache.archiveFromCache(report.inspection.id, version, format);
                 if (finalFile) return { filename, path: finalFile };
             }
@@ -295,8 +298,10 @@ class InspectionReportService {
             await page.setOfflineMode(true);
             await page.setContent(html, { waitUntil: 'load', timeout: 30000 });
             await page.evaluate(async () => {
-                // eslint-disable-next-line no-undef
+                /* eslint-disable no-undef */
                 await Promise.all(Array.from(document.images, (image) => image.decode()));
+                await document.fonts.ready;
+                /* eslint-enable no-undef */
             });
 
             const pdfBinary = await page.pdf({

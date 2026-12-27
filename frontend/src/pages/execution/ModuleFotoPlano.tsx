@@ -111,7 +111,10 @@ export const ModuleFotoPlano = memo(({
                 </div>
             )}
 
-            {canEdit && (
+            {canEdit && mainPhoto && !draft.value?.file && !isAttaching && (
+                <p className="text-sm text-gray-600 dark:text-gray-300">El informe lleva una sola foto del plano. Para cambiarla, elimina la actual.</p>
+            )}
+            {canEdit && (!mainPhoto || draft.value?.file || isAttaching) && (
                 <div className="space-y-3">
                     {draft.status === 'error' && <div role="alert" className="space-y-2 text-sm text-red-700 dark:text-red-300">
                         <p>No se pudo guardar en este teléfono. Revisa el espacio antes de salir.</p>

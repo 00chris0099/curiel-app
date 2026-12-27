@@ -37,7 +37,7 @@ export function ReportReissues({ inspectionId, online, onOpen }: { inspectionId:
             const source = history.origin === 'archived'
                 ? 'La copia usará los datos de la versión aprobada, sin reproducir sus firmas.'
                 : 'No hay una versión aprobada guardada. La copia se reconstruirá con los datos registrados.';
-            if (!await confirm({ title: '¿Generar copia con DEPAINSPECT?', message: `${source} No reemplaza ningún informe ni envía correo.`, confirmText: 'Generar copia', variant: 'info' })) return;
+            if (!await confirm({ title: '¿Generar copia del informe?', message: `${source} No reemplaza ningún informe ni envía correo.`, confirmText: 'Generar copia', variant: 'info' })) return;
         } finally {
             confirming.current = false;
         }
@@ -59,10 +59,10 @@ export function ReportReissues({ inspectionId, online, onOpen }: { inspectionId:
     };
 
     return (
-        <section aria-label="Copias DEPAINSPECT" className="card space-y-3 border-l-4 border-l-amber-400 text-sm">
+        <section aria-label="Copias del informe" className="card space-y-3 border-l-4 border-l-amber-400 text-sm">
             <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                    <h2 className="font-semibold">Copias DEPAINSPECT</h2>
+                    <h2 className="font-semibold">Copias del informe</h2>
                     <p className="text-gray-600 dark:text-gray-300">Copias de consulta. No reemplazan el original ni se envían al cliente.</p>
                 </div>
                 {online && history && <button type="button" className="btn btn-secondary min-h-11" disabled={busy} onClick={() => { void create(); }}>

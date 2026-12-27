@@ -2,11 +2,13 @@ const path = require('path');
 const fs = require('fs');
 const config = require('../config');
 const {
-    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V3, DEPAINSPECT_NAME, isDepaInspectLayout, buildAttachedInspectionHtml,
+    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, DEPAINSPECT_LAYOUT_V3, isDepaInspectLayout,
+    TUDEPACHECK_LAYOUT_ID, reportBrandName, buildAttachedInspectionHtml,
 } = require('./inspectionReportTemplateHtml');
 const { CORPORATE_LAYOUT_ID, buildCorporateInspectionReportHtml } = require('./historical/inspectionReportLayoutA4');
 const { buildInspectionEvidence, buildMetricLayout } = require('./inspectionEvidenceLayout');
 const { buildInspectionConclusions } = require('./inspectionConclusions');
+const { TAGLINE, TUDEPACHECK_LOGO } = require('./tudepacheckLayout');
 const { isWallArea } = require('../utils/wallMeasurements');
 
 const escapeHtml = (value) => String(value ?? '')
@@ -145,11 +147,14 @@ const buildReportModel = ({ inspection, metadata, areas, observations, photos, s
     const buildingPhoto = photos.find((p) => p.type === 'edificio') || null;
     const planPhoto = photos.find((p) => p.type === 'plano') || null;
     const currentLayout = layoutVersion === DEPAINSPECT_LAYOUT_ID;
-    const detailed = currentLayout || layoutVersion === DEPAINSPECT_LAYOUT_V3;
+    const isTuDepaCheck = layoutVersion === TUDEPACHECK_LAYOUT_ID;
+    const detailed = isTuDepaCheck || currentLayout || layoutVersion === DEPAINSPECT_LAYOUT_V3;
     const storedTotal = summary?.totalAreaM2;
     const totalArea = detailed && storedTotal != null && Number.isFinite(Number(storedTotal))
         ? Number(storedTotal) : areas.reduce((sum, area) => sum + Number(area.calculatedAreaM2 || 0), 0);
-    const sections = buildSectionModels(areas, observations, photos.filter((p) =>
+    const sections = buildSectionModels(areas, isTuDepaCheck
+        // The priority scale of this template ends at Grave.
+        ? observations.map(item => item.severity === 'critica' ? { ...item, severity: 'alta' } : item) : observations, photos.filter((p) =>
         p.type !== 'edificio' && p.type !== 'plano'));
     const inspectorName = inspection.inspector?.fullName
         || `${inspection.inspector?.firstName || ''} ${inspection.inspector?.lastName || ''}`.trim()
@@ -197,11 +202,13 @@ const buildReportModel = ({ inspection, metadata, areas, observations, photos, s
         district, province, address, buildingName, apartmentNumber, serviceType, complianceText,
         allRecommendations: [...new Set(allRecommendations)],
         metricLayout: currentLayout ? buildMetricLayout(metricRows, summary?.metricNotes, planPhoto?.caption) : null,
+        metricRows,
         evidence,
         conclusions: evidence ? buildInspectionConclusions(sections, summary, evidence, conclusionHighlights, conclusionPolicy === 'observed-v1') : null,
-        brandName: isDepaInspect ? DEPAINSPECT_NAME : 'CURIEL',
-        logoSrc: isDepaInspect ? DEPAINSPECT_LOGO : logoUrl || LOGO_BASE64,
+        brandName: reportBrandName(layoutVersion),
+        logoSrc: isTuDepaCheck ? TUDEPACHECK_LOGO : isDepaInspect ? DEPAINSPECT_LOGO : logoUrl || LOGO_BASE64,
         isDepaInspect,
+        isTuDepaCheck,
     };
 };
 
@@ -228,7 +235,7 @@ const buildInspectionReportHtml = (reportData, { preview = false, media, archive
     return render(reportData, model, {
         preview, image, escapeHtml, formatDate, formatDateTime, formatMetric,
         brandImage: source(model.logoSrc, 300),
-        tagline: reportData.companyTagline || config.pdf.companyTagline,
+        tagline: model.isTuDepaCheck ? TAGLINE : reportData.companyTagline || config.pdf.companyTagline,
     });
 };
 
@@ -550,5 +557,5 @@ const buildLegacyInspectionReportHtml = (reportData, model, image, preview) => {
 
 module.exports = {
     buildInspectionReportHtml, buildReportModel, usesLegacyLayout, usesCorporateArchive,
-    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, isDepaInspectLayout, escapeHtml, formatDate, formatDateTime, formatMetric
+    HTML_LAYOUT_ID, DEPAINSPECT_LAYOUT_ID, TUDEPACHECK_LAYOUT_ID, isDepaInspectLayout, escapeHtml, formatDate, formatDateTime, formatMetric
 };

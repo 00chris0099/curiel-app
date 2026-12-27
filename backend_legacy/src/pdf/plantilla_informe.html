@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src @@IMAGE_ORIGINS@@data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src @@IMAGE_ORIGINS@@data:;@@FONT_ORIGINS@@ style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>Informe de inspección - @@TITLE@@</title>
 <style>
 :root { --ink:#111; --mut:#505258; --line:#e1e1e2; --gold:#f8a128; --dark:#3f3f41; --grave:#d84241; --media:#fa9f28; --baja:#29bd56; --info:#8994a8; }
@@ -104,6 +104,6 @@ table { border-collapse:collapse; width:100%; }
   .mw { grid-template-columns:1fr; }
 }
 </style>
-</head>
+@@BRAND_OVERRIDES@@</head>
 <body data-report-layout="plantilla-informe-3x2"@@BRAND_ATTRIBUTE@@><main id="report">@@PAGES@@</main></body>
 </html>

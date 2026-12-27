@@ -14,7 +14,7 @@ const batch = (items) => Array.from({ length: Math.ceil(items.length / 6) },
 // An upper estimate for the Arial/Liberation Sans used by the printed detail.
 // The text itself is still typeset by the browser or by Word.
 function width(character) {
-    if (/^[ a-zA-ZÁÉÍÓÚÑÜáéíóúñü0-9.,:;!¡?'’|\-]$/u.test(character)) {
+    if (/^[ a-zA-ZÁÉÍÓÚÑÜáéíóúñü0-9.,:;!¡?'’|-]$/u.test(character)) {
         const base = character.normalize('NFD')[0];
         if (/^[ ijlI.,:;!¡'’|]$/.test(base)) return 0.29;
         if (/^[frt-]$/.test(base)) return 0.36;
@@ -234,4 +234,4 @@ function buildMetricLayout(areas, metricNotes, planCaption) {
     return { pages, caption: shortCaption, initial, continued, extra };
 }
 
-module.exports = { buildInspectionEvidence, paginateFindingDetails, conclusionPages, buildMetricLayout };
+module.exports = { wrappedParts, buildInspectionEvidence, paginateFindingDetails, conclusionPages, buildMetricLayout };

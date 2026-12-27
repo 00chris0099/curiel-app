@@ -84,7 +84,7 @@ export function InspectionConclusionReview({ inspectionId, online, canReview, on
             </div>}
             {draft && <>
                 {draft.highlights.length > 0 && <details className="border-t border-gray-200 pt-2 dark:border-gray-700">
-                    <summary className="cursor-pointer py-2 font-medium">Ver síntesis por especialidad ({draft.highlights.length})</summary>
+                    <summary className="cursor-pointer py-2 font-medium">Ver resumen de hallazgos ({draft.highlights.length})</summary>
                     <ul className="space-y-2 py-2">
                         {draft.highlights.map(item => <li key={`${item.category}-${item.priority}`}>
                             <strong>{item.category} · {item.priority}: </strong>{item.fact}
